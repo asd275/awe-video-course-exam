@@ -109,8 +109,13 @@ def logged_in(page):
 def check_page(page):
     if not logged_in(page):raise NeedAction('needs_login','请点击登录组卷网，在本工具专用浏览器中完成登录并关闭窗口，再继续')
     text=page.locator('body').inner_text()
-    if any(s in text for s in ['请完成安全验证','拖动滑块','访问过于频繁','请进行验证']):
+    if any(s in text for s in ['请完成安全验证','拖动滑块','访问过于频繁','请进行验证','请完成验证','人机验证','安全校验未完成','点击完成验证']):
         raise NeedAction('needs_login','题库要求安全验证，请打开专用登录窗口手动完成后继续')
+    # 验证弹层可能位于内嵌页面，正文看不到文字；仅检查当前可见的验证控件。
+    captcha=page.locator('iframe[title*="验证"]:visible,iframe[src*="/captcha"]:visible,iframe[src*="geetest"]:visible,.geetest_panel:visible,.geetest_wind:visible,.yidun_panel:visible,.yidun_popup:visible')
+    count=captcha.count()
+    if isinstance(count,int) and count>0:
+        raise NeedAction('needs_login','官网显示了安全验证码，请打开本工具专用登录窗口手动完成；已有课程和选题已保留')
 
 
 def show_answers(page):

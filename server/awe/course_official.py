@@ -172,8 +172,18 @@ class OfficialPaper:
     def __init__(self,context,progress):
         self.context=context;self.page=context.new_page();self.progress=progress
     def wait_ready(self,page):
-        page.wait_for_function('() => !!window.ZujuanCom?.Paper?.GetQuesIDList',timeout=20000)
+        self.wait_action(lambda:page.wait_for_function('() => !!window.ZujuanCom?.Paper?.GetQuesIDList',timeout=20000),
+            '官网组卷组件未加载完成，请检查官网页面或网络后继续',page)
         check_page(page)
+    def wait_action(self,action,message,page=None):
+        """等待前及超时后均检查登录／验证，避免把可恢复状态显示为普通失败。"""
+        from playwright.sync_api import TimeoutError as BrowserTimeout
+        page=page or self.page
+        check_page(page)
+        try:return action()
+        except (BrowserTimeout,TimeoutError):
+            check_page(page)
+            raise NeedAction('official_export_failed',message+'；已保留课程与选题，处理后继续此作业，无需重新选题') from None
     def paper_ids(self,page):
         return list(map(str,page.evaluate('() => window.ZujuanCom.Paper.GetQuesIDList()')))
     def frame(self,path):
@@ -199,10 +209,13 @@ class OfficialPaper:
             for i,q in enumerate(questions,1):
                 self.progress(f'正在将原题加入官网试题篮：{i}/{len(questions)}')
                 page.goto(q['url'],wait_until='load',timeout=45000);self.wait_ready(page)
-                button=page.locator('#quesselect'+q['id']);button.wait_for(timeout=15000)
+                button=page.locator('#quesselect'+q['id'])
+                self.wait_action(lambda:button.wait_for(timeout=15000),
+                    '官网原题页的“加入试题篮”按钮未加载或被遮挡，可能尚未完成登录或安全验证，也可能是官网页面变化')
                 if 'addques' in (button.get_attribute('class') or '').split():
                     button.click()
-                    page.wait_for_function('(id)=>document.querySelector("#quesselect"+id)?.classList.contains("delques") || !document.querySelector("#quesselect"+id)?.classList.contains("addques")',arg=q['id'],timeout=15000)
+                    self.wait_action(lambda:page.wait_for_function('(id)=>document.querySelector("#quesselect"+id)?.classList.contains("delques") || !document.querySelector("#quesselect"+id)?.classList.contains("addques")',arg=q['id'],timeout=15000),
+                        '官网尚未确认题目已加入试题篮，请检查登录或验证状态')
             page.locator('[title="试题篮"]').click()
             page.locator('.mini-ques-checkbox').first.wait_for(timeout=15000)
             boxes=page.locator('.mini-ques-checkbox')
@@ -278,7 +291,11 @@ def export_official_paper(context,questions,analysis,request,directory,progress=
     if restored is not None:return restored
     memo=DownloadMemo(questions,analysis,request,directory)
     browser=OfficialPaper(context,progress)
-    ids=browser.prepare(questions,analysis)
+    from playwright.sync_api import TimeoutError as BrowserTimeout
+    try:ids=browser.prepare(questions,analysis)
+    except (BrowserTimeout,TimeoutError):
+        check_page(browser.page)
+        raise NeedAction('official_export_failed','官网组卷操作等待超时，已保留课程与选题；请检查官网页面是否需要登录、安全验证或等待加载，然后继续此作业') from None
     memo.set_order(ids)
     title=memo.title
     browser.page.locator('#pui_maintitle').fill(title)
