@@ -38,7 +38,7 @@ class BrandTests(unittest.TestCase):
     def test_license_and_original_source_are_preserved(self):
         self.assertIn('Copyright (c) 2026 jszz contributors',(ROOT/'LICENSE').read_text('utf-8'))
         readme=(ROOT/'README.md').read_text('utf-8')
-        self.assertIn('https://github.com/asd275/awe',readme)
+        self.assertIn('https://github.com/asd275/awe-video-course-exam.git',readme)
         self.assertIn('https://github.com/wohongshi/jszz',readme)
         self.assertNotIn('jszz-course-paper',readme)
     def test_skill_archive_has_new_name_and_content(self):

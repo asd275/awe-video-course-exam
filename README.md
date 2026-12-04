@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="docs/shots/banner.png" alt="awe — 教师备课工具链" width="100%">
+  <img src="docs/shots/banner.png" alt="awe 视频课程智能组卷与备课工具" width="100%">
 </p>
 
-<h3 align="center">awe · 中学备课 MCP 工具集</h3>
+<h3 align="center">awe 视频课程智能组卷与备课工具</h3>
 
 <p align="center">
-  给 <b>Agent</b> 用的备课工具箱：多平台找素材 → 学科网取题 → 学案/试卷/课件/练习/成绩分析一键出。<br>
-  排版与写作规范不是拍脑袋：793 份真实教师资料全量抽取、479 份逐份深读逆向而来。
+  分析 <b>B站课程视频</b>，结合参考资料和补充要求，按教学目标筛选<b>学科网原题</b>，通过官网组卷并导出试卷。<br>
+  支持难度、题量、考试时限、逐题教学适配核验和断点恢复，也提供学案、课件、练习与成绩分析工具。
 </p>
 
 <p align="center">
@@ -118,8 +118,8 @@ docs/           语料分析 · 全库深读发现 · Word深读发现 · 六科
 ## 安装
 
 ```bash
-git clone https://github.com/asd275/awe.git
-cd awe
+git clone https://github.com/asd275/awe-video-course-exam.git
+cd awe-video-course-exam
 pip install -e .                         # awe 命令 + mcp/python-docx/python-pptx/rapidocr
 sudo apt install nodejs                  # 过学科网 WAF 必需
 pip install yt-dlp && sudo apt install ffmpeg   # 可选：下载 B 站音视频
