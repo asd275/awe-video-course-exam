@@ -41,6 +41,10 @@
 
 ## 长什么样
 
+视频组卷页面采用统一哑光的柔和浮雕界面，支持键盘焦点提示、状态标记和减少动态效果。
+
+<img src="docs/shots/course-soft-ui.png" alt="视频课程智能组卷：柔和浮雕界面" width="100%">
+
 | WebUI 控制台（B站/学科网扫码登录） | 九科课件封面（真实渲染） |
 |---|---|
 | <img src="docs/shots/webui.png" width="420"> | <img src="docs/shots/subjects-covers.png" width="420"> |

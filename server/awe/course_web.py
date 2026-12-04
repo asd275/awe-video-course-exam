@@ -4,26 +4,12 @@ import json
 from urllib.parse import urlsplit, quote
 from pathlib import Path
 from . import config
+from .soft_ui import stylesheet
 from .course_core import NeedAction
 
 PAGE = r'''<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>视频自动组卷 · awe</title><style>
-:root{color-scheme:light;--ink:#15202b;--muted:#596779;--line:#dce3ed;--blue:#245bdd}
-*{box-sizing:border-box}body{margin:0;background:#f6f8fb;color:var(--ink);font:16px/1.65 system-ui,"Microsoft YaHei",sans-serif}
-main{max-width:1080px;margin:40px auto;padding:0 24px}header{display:flex;justify-content:space-between;align-items:center;margin-bottom:28px}
-h1{font-size:30px;letter-spacing:-1px;margin:8px 0}h2{font-size:20px;margin:0 0 16px}p{margin:8px 0;color:var(--muted)}a{color:var(--blue)}
-.layout{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(280px,1fr);gap:24px;align-items:start}section{background:white;border:1px solid var(--line);border-radius:12px;padding:26px;margin-bottom:20px}
-label{display:block;font-weight:600;margin:18px 0 6px}input,select,textarea{width:100%;padding:11px 12px;border:1px solid #aebccd;border-radius:6px;font:inherit;color:inherit;background:white}
-textarea{resize:vertical;min-height:130px}input:focus,select:focus,textarea:focus,button:focus-visible{outline:3px solid #b4ccff;outline-offset:2px}.row{display:flex;gap:14px;align-items:flex-end}.row>div{flex:1;min-width:0}
-button{border:0;border-radius:6px;background:var(--blue);color:white;padding:11px 18px;font:inherit;font-weight:600;cursor:pointer;margin:16px 8px 0 0}
-button.secondary{background:#edf2fc;color:#244b99}button:disabled{opacity:.55;cursor:wait}.small{font-size:13px}.note{min-height:24px;overflow-wrap:anywhere}.error{color:#b42318}
-.job{padding:14px 0;border-top:1px solid var(--line)}.job h3{font-size:16px;margin:0}.job p{margin:4px 0}.downloads{display:flex;flex-wrap:wrap;gap:14px;margin-top:10px}.stage{color:#214fbc;font-weight:600}
-details summary{font-weight:600;cursor:pointer}.scope{white-space:pre-wrap;font-size:14px}.hidden{display:none}code{font-size:13px}
-.reference{border:1px solid var(--line);border-radius:8px;padding:12px;margin-top:12px;overflow-wrap:anywhere}.reference strong{font-size:14px}.reference pre{white-space:pre-wrap;max-height:260px;overflow:auto;font:13px/1.65 inherit;margin:8px 0}.reference button{padding:6px 12px;margin-top:8px;font-size:13px}input[type=file]{font-size:14px;padding:10px}
-.option{display:flex;align-items:flex-start;gap:9px;font-size:14px;font-weight:400}.option input{width:auto;margin-top:7px}.goal{padding:12px 0;border-top:1px solid var(--line)}.goal h4{margin:6px 0}.goal textarea{min-height:75px}.goal label{font-size:14px;margin-top:9px}.goal blockquote{border-left:3px solid #dce3ed;margin:8px 0;padding:0 10px;font-size:13px;white-space:pre-wrap}.job details{margin-top:10px}
-@media(max-width:760px){main{margin:20px auto;padding:0 16px}.layout{display:block}section{padding:20px}header{display:block}h1{font-size:27px}.row{gap:8px}}
-</style></head><body><main><header><div><h1>视频自动组卷</h1><p>从课程视频提取范围，筛选原题，通过学科网官网组卷并下载试卷。</p></div><a href="/">返回备课控制台</a></header>
+<title>视频自动组卷 · awe</title><style>__AWE_STYLE__</style></head><body><main><header><div><p class="eyebrow">awe · 视频课程智能组卷</p><h1>视频自动组卷</h1><p>从课程视频提取范围，筛选原题，通过学科网官网组卷并下载试卷。</p></div><a class="surface-link" href="/">返回备课控制台 ↗</a></header>
 <div class="layout"><div><section><h2>设置这次训练</h2><form id="course-form">
 <label for="url">B站课程链接</label><input id="url" type="text" required placeholder="粘贴视频链接或完整分享文字">
 <p class="small">有多个分集时，链接需包含对应的分集编号。仅分析本链接指定的分集。</p>
@@ -99,7 +85,7 @@ function renderBlueprint(box,job){
  if(job.status==='needs_blueprint'){
   const extraLabel=element('label','增加需排除的知识（每行一项，原有排除项保留）');const extra=element('textarea');extra.maxLength=1200;extra.rows=2;extraLabel.append(extra);form.append(extraLabel);
   const methodsLabel=element('label','增加需排除的方法（每行一项）');const extraMethods=element('textarea');extraMethods.maxLength=1200;extraMethods.rows=2;methodsLabel.append(extraMethods);form.append(methodsLabel);
-  const button=element('button','按此目标开始找题');button.type='submit';
+  const button=element('button','按此目标开始找题','primary');button.type='submit';
   const status=element('p','','note small');status.setAttribute('role','status');form.append(button,status);
   form.onsubmit=async event=>{
    event.preventDefault();
@@ -160,7 +146,7 @@ async function jobs(){
  }catch(error){note('jobs-note',error.message,true)}
 }
 settings().catch(e=>note('model-note',e.message,true));loginState();jobs();setInterval(jobs,4000);
-</script></body></html>'''
+</script></body></html>'''.replace("__AWE_STYLE__",stylesheet("course"))
 
 
 def public_job(job):

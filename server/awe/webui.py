@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from . import config
+from .soft_ui import stylesheet
 from .bilibili import BilibiliClient
 from .zxxk import ZxxkClient
 from . import qrlogin
@@ -24,51 +25,8 @@ PAGE = """<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>awe · 备课工具控制台</title>
-<style>
-:root{--ink:#15202b;--muted:#6b7785;--line:#e5e9f0;--bg:#f6f8fb;--card:#fff;
---accent:#2563eb;--ok:#16a34a;--warn:#b45309;--bad:#dc2626}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--ink);
-font:15px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif}
-.wrap{max-width:900px;margin:0 auto;padding:28px 18px 60px}
-header{display:flex;align-items:baseline;gap:12px;margin-bottom:6px}
-h1{font-size:26px;margin:0;letter-spacing:.5px}
-.sub{color:var(--muted);font-size:13px}
-.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:18px}
-@media(max-width:720px){.grid{grid-template-columns:1fr}}
-.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
-.card h2{font-size:15px;margin:0 0 10px;display:flex;justify-content:space-between;align-items:center}
-.badge{font-size:12px;padding:2px 8px;border-radius:999px;border:1px solid var(--line)}
-.badge.ok{color:var(--ok);border-color:#bbf7d0;background:#f0fdf4}
-.badge.bad{color:var(--bad);border-color:#fecaca;background:#fef2f2}
-.badge.warn{color:var(--warn);border-color:#fde68a;background:#fffbeb}
-.badge.idle{color:var(--muted);border-color:var(--line);background:#f8fafc}
-code{overflow-wrap:anywhere}
-label{display:block;font-size:13px;color:var(--muted);margin:10px 0 4px}
-input,textarea,select{width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;
-font:inherit;background:#fbfcfe}
-textarea{min-height:88px;resize:vertical;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px}
-button{margin-top:10px;background:var(--accent);color:#fff;border:0;border-radius:8px;
-padding:9px 16px;font:inherit;cursor:pointer}
-button.ghost{background:#eef2ff;color:var(--accent)}
-button:disabled{opacity:.5;cursor:default}
-.msg{margin-top:10px;font-size:13px;white-space:pre-wrap}
-.msg.ok{color:var(--ok)} .msg.bad{color:var(--bad)}
-ul{margin:8px 0 0;padding-left:18px}
-li{font-size:13px;color:var(--muted)}
-code{background:#eef2f7;padding:1px 5px;border-radius:4px;font-size:12px}
-a{color:var(--accent);text-decoration:none}
-.hint{font-size:12px;color:var(--muted);margin-top:6px}
-.qr-wrap{display:flex;gap:14px;align-items:flex-start;margin-top:10px}
-.qr-box{width:132px;height:132px;border:1px solid var(--line);border-radius:10px;
-background:#fff;display:flex;align-items:center;justify-content:center;cursor:pointer;flex:0 0 auto}
-.qr-box img{width:124px;height:124px;display:block}
-.qr-ph{font-size:13px;color:var(--muted);text-align:center;line-height:1.5}
-.qr-side{flex:1;min-width:0}
-.qr-state{font-size:13px;color:var(--muted);margin-bottom:8px;min-height:20px}
-.qr-state.ok{color:var(--ok)} .qr-state.bad{color:var(--bad)} .qr-state.wait{color:var(--warn)}
-</style></head><body><div class="wrap">
-<header><h1>awe</h1><span class="sub">备课工具 · 本地控制台</span><a href="/course" style="margin-left:auto;color:#2563eb;font-weight:600">视频自动组卷 →</a></header>
+<style>__AWE_STYLE__</style></head><body><div class="wrap">
+<header><h1>awe</h1><span class="sub">备课工具 · 本地控制台</span><a href="/course" class="surface-link">视频自动组卷 →</a></header>
 <div class="sub">B站素材 / 学科网题目 / 学案与试卷生成 —— 登录态与依赖都在本机，不上传任何账号信息。</div>
 
 <div class="grid">
@@ -80,7 +38,7 @@ background:#fff;display:flex;align-items:center;justify-content:center;cursor:po
     <div class="hint">扫码登录最省事；不登录也能搜索、下载 1080P，登录后可取 AI 字幕与会员清晰度。</div>
 
     <div class="qr-wrap">
-      <div class="qr-box" id="qr-box" onclick="startQr()" title="点击获取二维码">
+      <div class="qr-box" id="qr-box" role="button" tabindex="0" aria-label="获取B站登录二维码" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();startQr()}" onclick="startQr()" title="点击获取二维码">
         <div class="qr-ph">二维码<br>占位</div>
       </div>
       <div class="qr-side">
@@ -103,7 +61,7 @@ background:#fff;display:flex;align-items:center;justify-content:center;cursor:po
     <h2>学科网 / 组卷网 <span id="z-badge" class="badge">检查中</span></h2>
     <div class="hint">搜索与预览页读取免登录；下载原文件、组卷网搜题需要账号 cookie。</div>
     <div class="qr-wrap">
-      <div class="qr-box" id="zqr-box" onclick="startZqr()" title="点击获取二维码">
+      <div class="qr-box" id="zqr-box" role="button" tabindex="0" aria-label="获取学科网登录二维码" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();startZqr()}" onclick="startZqr()" title="点击获取二维码">
         <div class="qr-ph">扫码登录<br>占位</div>
       </div>
       <div class="qr-side">
@@ -142,15 +100,15 @@ background:#fff;display:flex;align-items:center;justify-content:center;cursor:po
   </div>
 </div>
 
-<div class="card" style="margin-top:14px">
+<div class="card">
   <h2>最近产物</h2>
   <ul id="files"><li>加载中…</li></ul>
 </div>
 
-<div class="card" style="margin-top:14px">
+<div class="card">
   <h2>接入 MCP</h2>
   <div class="hint">复制到 Claude Code / WorkBuddy / Cline 的 MCP 配置里（stdio）：</div>
-  <pre id="mcpcfg" style="background:#0f172a;color:#e2e8f0;padding:12px;border-radius:10px;overflow:auto;font-size:12px"></pre>
+  <pre id="mcpcfg"></pre>
 </div>
 
 <script>
@@ -170,12 +128,12 @@ async function refresh(){
   const d = s.deps;
   $('deps').innerHTML = [
     ['yt-dlp', d['yt-dlp']], ['ffmpeg', d.ffmpeg], ['node', d.node]
-  ].map(([k,v]) => `<li>${k}: <span style="color:${v?'#16a34a':'#dc2626'}">${v?'可用':'缺失'}</span></li>`).join('')
+  ].map(([k,v]) => `<li>${k}: <span style="color:var(--ink)">${v?'可用':'缺失'}</span></li>`).join('')
    + `<li>数据目录: <code>${s.home}</code></li>`;
   const f = s.recent_files || [];
   $('files').innerHTML = f.length ? f.map(x =>
     `<li><a href="/files/${encodeURIComponent(x.rel)}" target="_blank">${x.name}</a>
-     <span style="color:#94a3b8"> · ${x.size_kb} KB</span></li>`).join('') : '<li>还没有产物，去 MCP 里调一次 <code>make_xuean</code></li>';
+     <span class="hint"> · ${x.size_kb} KB</span></li>`).join('') : '<li>还没有产物，去 MCP 里调一次 <code>make_xuean</code></li>';
   $('mcpcfg').textContent = JSON.stringify({
     mcpServers: { awe: {
       command: s.python, args: ['-m', 'awe.server'],
@@ -200,7 +158,7 @@ async function pollQr(){
   if (!r.ok) { $('qr-state').className='qr-state bad'; $('qr-state').textContent = r.error || '轮询失败'; return; }
   if (r.state === 'ok') {
     clearInterval(qrTimer); qrTimer = null; qrKey = null;
-    $('qr-box').innerHTML = '<div class="qr-ph" style="color:#16a34a">✓<br>已登录</div>';
+    $('qr-box').innerHTML = '<div class="qr-ph" >✓<br>已登录</div>';
     $('qr-state').className = 'qr-state ok';
     $('qr-state').textContent = '登录成功' + (r.uname ? '：' + r.uname : '') + '，cookie 已保存';
     refresh();
@@ -231,7 +189,7 @@ async function pollZqr(){
   if (!r.ok) { $('zqr-state').className='qr-state bad'; $('zqr-state').textContent = r.error || '轮询失败'; return; }
   if (r.state === 'ok') {
     clearInterval(zqrTimer); zqrTimer = null; zqrKey = null;
-    $('zqr-box').innerHTML = '<div class="qr-ph" style="color:#16a34a">✓<br>已登录</div>';
+    $('zqr-box').innerHTML = '<div class="qr-ph" >✓<br>已登录</div>';
     $('zqr-state').className = 'qr-state ok';
     $('zqr-state').textContent = '登录成功，cookie 已保存';
     refresh();
@@ -266,7 +224,7 @@ async function saveConfig(){
 }
 refresh();
 </script></div></body></html>
-"""
+""".replace("__AWE_STYLE__",stylesheet("console"))
 
 
 def _status() -> dict:
