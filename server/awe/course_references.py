@@ -156,12 +156,12 @@ def model_context(references,keywords=()):
         text='\n\n'.join(chunks[i] for i in sorted(chosen))[:budget]
         result.append({'id':reference['id'],'name':reference['name'],'text':text,
             'partial':len(chosen)<len(chunks) or len(text)<sum(len(chunks[i]) for i in chosen),
-            'warnings':reference.get('warnings',[])})
+            'warnings':reference.get('warnings',[]),**({'purpose':reference['purpose']} if 'purpose' in reference else {})})
     return result
 
 
 def descriptions(references):
-    return [{k:x[k] for k in ('id','name','sha256','size','text_chars','unit_count','warnings','content_sha256')} for x in references]
+    return [{k:x[k] for k in ('id','name','sha256','size','text_chars','unit_count','warnings','content_sha256','purpose') if k in x} for x in references]
 
 
 class ReferenceStore:

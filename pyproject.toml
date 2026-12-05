@@ -23,6 +23,7 @@ dependencies = [
 [project.optional-dependencies]
 download = ["yt-dlp"]
 course = ["playwright>=1.58,<2", "beautifulsoup4>=4.12", "faster-whisper>=1.2", "rapidocr-onnxruntime>=1.4", "openpyxl>=3.1", "pypdfium2>=4.30"]
+course-gpu = ["ctranslate2==4.9.1; sys_platform == 'win32'", "nvidia-cublas-cu12==12.4.5.8; sys_platform == 'win32'", "nvidia-cudnn-cu12==9.10.2.21; sys_platform == 'win32'", "nvidia-cuda-runtime-cu12==12.4.127; sys_platform == 'win32'", "nvidia-cuda-nvrtc-cu12==12.4.127; sys_platform == 'win32'"]
 
 [project.scripts]
 awe = "awe.cli:main"
@@ -34,4 +35,4 @@ package-dir = { "" = "server" }
 where = ["server"]
 
 [tool.setuptools.package-data]
-awe = ["bin/*.js"]
+awe = ["bin/*.js", "web/*.html", "web/*.js", "web/*.css", "web/*.svg", "web/*.txt", "assistant_extension/*.json", "assistant_extension/*.js", "assistant_extension/*.html"]

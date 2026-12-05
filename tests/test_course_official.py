@@ -11,6 +11,16 @@ from awe import course_official
 
 
 class OfficialTests(unittest.TestCase):
+    def test_missing_editor_title_returns_recoverable_export_status(self):
+        from unittest.mock import Mock
+        from awe.course_core import NeedAction
+        paper=course_official.OfficialPaper(Mock(),lambda message:None)
+        paper.check_access=Mock();paper.check_resources=Mock()
+        paper.page.locator.return_value.wait_for.side_effect=TimeoutError('missing editor')
+        with self.assertRaises(NeedAction) as error:paper.set_title('离线标题')
+        self.assertEqual(error.exception.status,'official_export_failed')
+        self.assertIn('标题控件',str(error.exception))
+        paper.page.locator.return_value.fill.assert_not_called()
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory()
         self.root=Path(self.temp.name)
@@ -48,18 +58,19 @@ class OfficialTests(unittest.TestCase):
         self.assertEqual(receipt['文件']['student']['SHA256'],hashlib.sha256(original[0]).hexdigest())
         with zipfile.ZipFile(files['bundle']) as archive:self.assertIsNone(archive.testzip())
 
-    def browser_download(self,free=True):
+    def browser_download(self,free=True,delayed=False):
         from playwright.sync_api import sync_playwright
         from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
         from threading import Thread
         raw=self.document('fixture.docx').read_bytes()
         radios=''.join(f'<div onclick="document.querySelectorAll(\'[name={name}]\').forEach(e=>e.parentNode.classList.remove(\'radio--checked\'));this.classList.add(\'radio--checked\')"><input hidden id="{key}" name="{name}">选项</div>' for key,name in [('normal','mode'),('student','mode'),('isNo','delete'),('notShowOrigin','origin')])
-        selectors=''.join(f'<div class="tk-selector"><div class="selector__current" onclick="this.nextElementSibling.nextElementSibling.hidden=false">{value}</div><select name="{name}"></select><ul class="selector__items" hidden><li value="{value}" onclick="this.parentNode.hidden=true">{value}</li></ul></div>' for name,value in [('papersize','A4'),('docversion','docx')])
+        selectors=''.join(f'<div class="tk-selector"><div class="selector__current" onclick="this.nextElementSibling.nextElementSibling.hidden=false">{value}</div><select name="{name}"><option value="{value}">{value}</option></select><ul class="selector__items" hidden><li value="{value}" onclick="this.parentNode.hidden=true">{value}</li></ul></div>' for name,value in [('papersize','A4'),('docversion','docx')])
         frame=f'''<input name="paperTitle">{radios}
           <div hidden><input type="checkbox" id="downParse"><label for="downParse">解析</label><input type="checkbox" id="downExplainQrCode"><label for="downExplainQrCode">二维码</label></div>
           <input type="checkbox" id="tag3"><label for="tag3">阶段小测</label>{selectors}
-          <a id="btnDownloadPaper" href="/fixture.docx" download="官方测试.docx">{'免费下载' if free else '付费下载'}</a>
+          <a id="btnDownloadPaper" href="/fixture.docx" download="官方测试.docx">{'免费下载' if free and not delayed else '付费下载'}</a>
           <a href="#" onclick="parent.document.querySelector('iframe').remove()">关闭</a>'''
+        if delayed:frame+='<script>setTimeout(()=>document.querySelector("#btnDownloadPaper").textContent="免费下载（原价2.00元）",700)</script>'
         top='''<script>window.ZujuanCom={Paper:{GetQuesIDList:()=>['12']}}</script><a data-action="downloadPaper" onclick="let f=document.createElement('iframe');f.src='/dialog/downloadword';document.body.appendChild(f)">下载</a>'''
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
@@ -87,11 +98,66 @@ class OfficialTests(unittest.TestCase):
     def test_student_download_does_not_click_hidden_solution_controls(self):
         self.browser_download()
 
+    def test_waits_for_membership_before_rejecting_initial_price(self):
+        self.browser_download(delayed=True)
+
+    def test_download_permission_error_preserves_official_window(self):
+        from unittest.mock import Mock
+        from awe.course_core import NeedAction
+        paper=course_official.OfficialPaper(Mock(),lambda message:None)
+        paper.preserve=Mock();paper._download=Mock(side_effect=NeedAction('needs_export_permission','付费下载'))
+        with self.assertRaises(NeedAction):paper.download([],None,'title',False,self.root/'blocked.docx')
+        paper.preserve.assert_called_once()
+
+    def test_radio_waits_for_handler_and_clicks_visible_label(self):
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as engine:
+            browser=engine.chromium.launch(channel='chrome',headless=True)
+            try:
+                paper=course_official.OfficialPaper(browser.new_context(),lambda message:None)
+                paper.page.set_content('''<div class="tk-radio"><input hidden type="radio" id="student"><span class="radio-label">不显示</span></div>
+                <script>setTimeout(()=>document.querySelector('.radio-label').onclick=()=>{
+                  document.querySelector('input').checked=true;
+                  document.querySelector('.tk-radio').classList.add('radio--checked');
+                },500)</script>''')
+                paper.select_download_radio(paper.page,'student')
+                self.assertTrue(paper.page.locator('#student').is_checked())
+                paper.page.set_content('''<div class="radio--checked"><input hidden type="radio" id="isNo" checked></div>
+                <script>document.querySelector('input').checked=false</script>''')
+                paper.select_download_radio(paper.page,'isNo',timeout=0)
+                self.assertEqual(paper.page.locator('#isNo').get_attribute('checked'),'')
+            finally:browser.close()
+
     def test_paid_download_is_blocked_before_request(self):
         from awe.course_core import NeedAction
         with self.assertRaises(NeedAction) as caught:self.browser_download(False)
         self.assertEqual(caught.exception.status,'needs_export_permission')
         self.assertFalse((self.root/'result.docx').exists())
+
+    def test_add_question_waits_for_async_initialization_and_keeps_existing_basket_items(self):
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as engine:
+            browser=engine.chromium.launch(channel='chrome',headless=True)
+            try:
+                context=browser.new_context();paper=course_official.OfficialPaper(context,lambda text:None)
+                for already_added in (False,True):
+                    with self.subTest(already_added=already_added):
+                        state='removeFromBag' if already_added else 'addToExam'
+                        classes='delques' if already_added else 'addques'
+                        paper.page.set_content('''<button id="quesselect12" class="addques">加入试题篮</button>
+                            <script>(()=>{window.clicks=0;window.earlyClicks=0;
+                            const button=document.querySelector('button');
+                            button.onclick=()=>{window.earlyClicks++};
+                            setTimeout(()=>{
+                                button.className='''+json.dumps(classes)+''';
+                                button.onclick=()=>{window.clicks++;button.dataset.action='removeFromBag';button.className='delques'};
+                                button.dataset.action='''+json.dumps(state)+''';
+                            },350);})();</script>''')
+                        paper.add_question(paper.page,'12')
+                        self.assertEqual(paper.page.evaluate('window.earlyClicks'),0)
+                        self.assertEqual(paper.page.evaluate('window.clicks'),0 if already_added else 1)
+                        self.assertEqual(paper.page.locator('button').get_attribute('data-action'),'removeFromBag')
+            finally:browser.close()
 
 
 if __name__=='__main__':unittest.main()

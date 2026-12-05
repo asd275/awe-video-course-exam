@@ -7,6 +7,40 @@ from pathlib import Path
 
 
 class CourseTests(unittest.TestCase):
+    def test_math_only_answer_image_keeps_source_evidence_without_fabricating_ocr_text(self):
+        from PIL import Image,ImageDraw
+        from unittest.mock import Mock
+        bank=self.module('course_bank')
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/'offline-answer.png';image=Image.new('RGB',(400,200),'white')
+            ImageDraw.Draw(image).text((100,25),'x = 2',fill='black');image.save(path)
+            text='答案 详解 根据题目条件确定研究对象并计算冲量与动量变化，列出对应关系再求解并核对结果，全部为离线测试材料。'
+            reader=bank.QuestionBank(None);reader.read_image=Mock(return_value=text)
+            stamp=(str(path),path.stat().st_mtime_ns,path.stat().st_size)
+            reader.ocr_layouts[stamp]=[
+                {'text':'答案','confidence':.99,'box':[[0,15],[40,15],[40,40],[0,40]]},
+                {'text':'详解','confidence':.99,'box':[[0,90],[40,90],[40,115],[0,115]]}]
+            checked=reader.check_answer_image(path)
+            self.assertFalse(checked['answer_ocr_complete']);self.assertTrue(checked['source_answer_region_present'])
+            self.assertEqual(reader.read_image(path),text)
+            image=Image.new('RGB',(400,200),'white');image.save(path)
+            changed=(str(path),path.stat().st_mtime_ns,path.stat().st_size);reader.ocr_layouts[changed]=reader.ocr_layouts[stamp]
+            with self.assertRaises(ValueError):reader.check_answer_image(path)
+            reader.read_image=Mock(return_value='请先登录后查看答案，访问异常')
+            with self.assertRaises(self.module('course_core').NeedAction):reader.check_answer_image(path)
+
+    def test_answer_region_evidence_is_bound_to_original_image_hash(self):
+        import hashlib
+        from PIL import Image
+        resume=self.module('course_resume')
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/'answer.png';Image.new('RGB',(20,20),'white').save(path)
+            q=self.question(answer_html='<img src="media/answer.png">',media={'media/answer.png':str(path)},
+                answer_image_checks={'media/answer.png':{'answer_ocr_complete':False,'source_answer_region_present':True,'SHA256':hashlib.sha256(path.read_bytes()).hexdigest()}})
+            self.assertTrue(resume.usable_question(resume.seal_question(q)))
+            Image.new('RGB',(20,20),'black').save(path)
+            with self.assertRaises(ValueError):resume.seal_question(q)
+
     def module(self, name):
         self.assertIsNotNone(importlib.util.find_spec('awe.'+name), '自动组卷模块尚未实现')
         return importlib.import_module('awe.'+name)
@@ -114,6 +148,18 @@ class CourseTests(unittest.TestCase):
                 self.assertEqual(result.getpixel((0,0)),(255,255,255))
                 self.assertEqual(result.getpixel((10,10)),(0,0,0))
 
+    def test_plaintext_answer_response_is_not_silently_discarded_as_an_unsuitable_question(self):
+        from unittest.mock import Mock
+        from types import SimpleNamespace
+        bank=self.module('course_bank');core=self.module('course_core')
+        response=SimpleNamespace(ok=True,status=200,body=lambda:b'not an image reply')
+        context=SimpleNamespace(new_page=lambda:Mock(),request=SimpleNamespace(get=lambda *a,**k:response))
+        question=self.question(answer_html='<div><img src="https://imzujuan.xkw.com/getAnswerAndParse/11/12/test"></div>')
+        with tempfile.TemporaryDirectory() as directory,self.assertRaises(core.NeedAction) as error:
+            bank.QuestionBank(context).snapshot(question,directory)
+        self.assertEqual(error.exception.status,'needs_network')
+        self.assertIn('未将获取失败记为不适配题目',str(error.exception))
+
     def test_semantic_underline_survives_cleaning_and_rendering(self):
         bank=self.module('course_bank');render=self.module('course_render');core=self.module('course_core')
         from docx import Document
@@ -205,24 +251,17 @@ class CourseTests(unittest.TestCase):
 
     def test_remote_login_close_is_graceful(self):
         m=self.module('course_bank');core=self.module('course_core')
-        from contextlib import contextmanager
         from unittest.mock import Mock,patch
-        from types import SimpleNamespace
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp);private=root/'private';private.mkdir()
             (private/'bank-login.pid').write_text('12345','utf-8')
-            page=Mock();context=SimpleNamespace(pages=[page]);closed=[]
-            @contextmanager
-            def browser(*args):
-                yield context
-                closed.append(True)
-            with patch.object(m.config,'HOME',root),patch.object(m,'process_alive',return_value=True),patch.object(m,'bank_browser',browser):
+            process=Mock();process.poll.side_effect=[None,None,0]
+            with patch.object(m.config,'HOME',root),patch.object(m,'process_alive',return_value=True),patch.object(m,'start_login_browser',return_value=process),patch.object(m.time,'sleep'),patch.object(m,'request_browser_close') as close:
                 result=m.close_login()
                 self.assertEqual(result['status'],'closing')
                 m.login_main()
                 self.assertEqual(m.login_status()['status'],'closed')
-                self.assertEqual(closed,[True])
-                page.wait_for_timeout.assert_not_called()
+                close.assert_called_once_with(process)
             lease=core.acquire_lease(private/'course-execution.lock')
             self.assertIsNotNone(lease);lease.close()
 
@@ -248,7 +287,7 @@ class CourseTests(unittest.TestCase):
         with self.assertRaises(core.NeedAction) as captured:bank.check_resources()
         self.assertEqual(captured.exception.status,'needs_login')
 
-    def test_bank_uses_same_visible_browser_mode_as_login(self):
+    def test_automatic_bank_reading_remains_visible(self):
         m=self.module('course_bank')
         from unittest.mock import Mock,patch
         from contextlib import nullcontext

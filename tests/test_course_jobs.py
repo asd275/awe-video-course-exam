@@ -58,6 +58,81 @@ class JobsTests(unittest.TestCase):
         self.assertEqual(job['status'],'completed',job)
         self.assertEqual(len(job['files']),7)
         self.assertTrue(all(Path(f).is_file() for f in job['files'].values()))
+
+    def test_resource_challenge_hands_off_before_cleanup_and_cannot_resume_disconnected(self):
+        from awe import course_chrome as bridge
+        from contextlib import contextmanager
+        from unittest.mock import Mock
+        raw=Mock();page=Mock();page.is_closed.return_value=False;raw.new_page.return_value=page
+        class BlockedBank(Bank):
+            def search(self,*args):raise NeedAction('needs_login','基础组件被拦截')
+        with patch.object(bridge.config,'HOME',self.root):
+            context=bridge.ChromeContext(raw,Mock(),'pipeline');context.new_page()
+            @contextmanager
+            def browser():
+                try:yield context
+                finally:context.close()
+            m=self.manager(browser_factory=browser,bank_factory=BlockedBank)
+            job=m.create(REQUEST,background=False)
+            self.assertEqual(job['status'],'needs_manual_verification',job)
+            page.close.assert_not_called()
+            saved=m.store.directory(job['id'])/'课程素材.json'
+            before=saved.read_bytes()
+            with patch.object(bridge,'preference',return_value='extension'),patch.object(bridge,'status',return_value={'status':'closed'}):
+                with self.assertRaises(NeedAction):m.resume(job['id'],background=False)
+            self.assertEqual(m.store.get(job['id'])['status'],'needs_manual_verification')
+            self.assertEqual(saved.read_bytes(),before)
+
+    def test_assistant_verification_automatically_resumes_pipeline_and_reuses_materials(self):
+        from awe.course_dom import DOMContext
+        from awe.course_verification import VerificationMonitor
+        from contextlib import contextmanager
+        from unittest.mock import Mock
+        import time
+        calls=[]
+        class VerifyingBank(Bank):
+            def search(self,*args):
+                calls.append('search')
+                if len(calls)==1:raise NeedAction('needs_manual_verification','官网需人工验证')
+                return super().search(*args)
+        transport=Mock();transport.command.return_value={'id':12}
+        @contextmanager
+        def browser():
+            context=DOMContext(Mock(),task_id='pipeline',transport=transport);context.new_page()
+            try:yield context
+            finally:context.close()
+        extractor=Mock(return_value=dict(MATERIAL));model=Model();model.analyze=Mock(wraps=model.analyze)
+        with patch('awe.course_chrome.preference',return_value='assistant'),patch('awe.course_chrome.status',return_value={'status':'ready'}),patch('awe.config.HOME',self.root):
+            m=self.manager(browser_factory=browser,bank_factory=VerifyingBank,extractor=extractor,model_factory=lambda:model)
+            m.verification_monitor=VerificationMonitor(m,interval=.01,connected=lambda:True,
+                inspect=lambda identity:{'checkpoint':True,'page_open':True,'readable':True,'normal_content':1,
+                    'visible_verification':0,'verification_signals':[],'bank_page':True,'revision':'original-tab'})
+            job=m.create(REQUEST,background=False);self.assertTrue(job['auto_verification_resume'])
+            end=time.monotonic()+4
+            while time.monotonic()<end and m.store.get(job['id'])['status']!='completed':time.sleep(.01)
+            result=m.store.get(job['id']);self.assertEqual(result['status'],'completed',result)
+            self.assertEqual(len(calls),2);extractor.assert_called_once();model.analyze.assert_called_once()
+
+    def test_processing_time_measures_work_and_excludes_wait_before_resume(self):
+        from types import SimpleNamespace
+        now=[0.0]
+        class LockedBank(Bank):
+            def search(self,*args):
+                now[0]+=10
+                raise NeedAction('needs_login','离线模拟需要登录')
+        def exporter(*args):
+            now[0]+=25
+            return offline_exporter(*args)
+        manager=self.manager(bank_factory=LockedBank,official_exporter=exporter)
+        with patch('awe.course_core.time',SimpleNamespace(monotonic=lambda:now[0])):
+            paused=manager.create(REQUEST,background=False)
+            self.assertEqual(paused['processing_seconds'],10)
+            now[0]+=86400;manager.bank_factory=Bank
+            completed=manager.resume(paused['id'],background=False)
+        self.assertEqual(completed['status'],'completed')
+        self.assertEqual(completed['processing_seconds'],35)
+        self.assertTrue(completed['processing_time_complete'])
+        self.assertTrue(completed['completed_at'])
     def test_production_uses_official_download_instead_of_local_layout(self):
         calls=[]
         def official(context,questions,analysis,request,directory,progress):

@@ -1,0 +1,32 @@
+{
+  "manifest_version": 3,
+  "name": "awe 组卷助手",
+  "version": "1.0.3",
+  "description": "连接本机视频组卷程序，在学科网题库读取原题并使用官网组卷下载。不使用浏览器调试器。",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuNIBcpQwW2MfhYVaONbLfLsUAWooU6XqGsvMslXU1E9KwydWp5zetaYOOBjI1YAUqH0qzXtNT8ozf/qdGGH5CWagscO/f4YR6UKmqD/iBt5CeAQFyoozzoGzSOklOPqq8toL/oIe7jEpzrEIbu3rdhatgpTJI6V0L47kjCPCChL7YfPxUnPF6qQ9wsLsgilPjcwksahvD3AFSyKBHpwkQK27M5qmn5y6YcCwqEH3z8ZgjisQoq+A5X+XOi25XY/azOVaE6KlSp7gWLkkTCnMuRhJUeur0kEYkuNKTMh0DOddpE0K5eZkQwSuy8u57f8dxfaP6NrD5TkzHacJ1XRKkwIDAQAB",
+  "permissions": [
+    "scripting",
+    "storage",
+    "downloads",
+    "alarms"
+  ],
+  "host_permissions": [
+    "https://zujuan.xkw.com/*",
+    "https://imzujuan.xkw.com/*",
+    "https://sso.xkw.com/*",
+    "https://sso.zxxk.com/*",
+    "http://127.0.0.1/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "externally_connectable": {
+    "matches": [
+      "http://127.0.0.1/*"
+    ]
+  },
+  "action": {
+    "default_title": "awe 组卷助手",
+    "default_popup": "popup.html"
+  }
+}

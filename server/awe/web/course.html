@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="awe-ui-version" content="__AWE_UI_VERSION__">
+<title>视频自动组卷 · awe</title><style>__AWE_STYLE__</style></head><body>
+__AWE_ICONS__
+<main><div id="page-update" class="page-update" role="status" hidden><p>页面已更新，请刷新后继续操作。当前任务和已保存的进度会保留。</p><button id="reload-page" type="button">刷新页面</button></div>
+<header><div><p class="eyebrow">awe · 视频课程智能组卷</p><h1>视频自动组卷</h1><p>先看清课程教了什么，再决定这份试卷怎么考。</p></div><button id="open-help" type="button" class="help-trigger" data-icon-only="circle-help" aria-label="使用帮助" title="使用帮助" aria-haspopup="dialog">?</button></header>
+<section id="preflight-section" class="preflight" aria-label="模型与登录">
+<div class="preflight-items">
+<div class="preflight-group preflight-model"><div class="preflight-status"><span id="model-readiness-label" class="preflight-label">分析模型</span><p id="model-readiness" class="readiness-value" role="status" aria-labelledby="model-readiness-label">正在读取配置…</p></div><div class="preflight-actions"><button id="prepare-model" type="button" class="secondary" aria-haspopup="dialog" disabled>模型设置</button></div></div>
+<div class="preflight-group preflight-bank"><div class="preflight-status"><span id="bank-readiness-label" class="preflight-label">学科网题库</span><p id="bank-readiness" class="readiness-value" role="status" aria-labelledby="bank-readiness-label">待取题核验</p></div><div class="preflight-actions"><button id="login" class="secondary" type="button">登录组卷网</button><button id="login-close" class="secondary preflight-disconnect" type="button" hidden disabled>关闭登录窗口</button><button id="browser-setup" class="secondary" type="button" aria-haspopup="dialog">正常Chrome连接</button></div></div>
+</div>
+<div class="preflight-footer"><div class="preflight-messages"><p id="preflight-note" class="small" role="status" hidden></p><p id="login-note" class="note small" role="status" hidden></p></div><button id="open-bili" class="secondary" type="button" aria-haspopup="dialog">B站登录（按需）</button></div>
+</section>
+<div id="workspace" class="workspace">
+<div id="task-context" class="task-context"><div class="task-context-copy"><button id="back-to-history" type="button" class="secondary history-return" aria-haspopup="dialog" aria-controls="history-panel" hidden>返回任务列表</button><p id="workspace-stage" class="workspace-stage" role="status">第1步 · 课程材料</p><h2 id="workspace-title">新建组卷</h2><p id="workspace-next" class="small"></p></div>
+<div class="workspace-actions"><button id="return-job" type="button" class="secondary" hidden>返回当前任务</button><button id="stop-job" type="button" class="secondary" hidden>停止并保留进度</button><button id="new-course" type="button" class="secondary">新建组卷</button><button id="clone-course" type="button" class="secondary" hidden>用本课重新组卷</button></div></div>
+<div class="background-notice"><p id="background-task" class="small" role="status" hidden></p><button id="open-background" class="secondary" type="button" hidden>查看后台任务</button></div>
+<p id="workspace-note" class="note" role="status"></p>
+<p id="jobs-note" class="note" role="status">正在读取任务…</p>
+<section id="materials-section"><details id="materials-panel" open><summary><h2>提供课程材料</h2></summary>
+<form id="course-form">
+<label for="url">课程链接与说明</label>
+<div class="material-composer">
+<div id="material-editor" class="material-editor">
+<div id="material-input-highlight" class="material-input-highlight" aria-hidden="true"></div>
+<textarea id="url" rows="6" required maxlength="6000" placeholder="粘贴 B站单集链接或分享文字&#10;&#10;有课程说明可以一起写，例如：&#10;后半段为拓展内容，本次只复习前半段。" aria-describedby="material-input-help" autocomplete="off" spellcheck="false"></textarea>
+</div>
+<div class="material-attachments"><p id="references-note" class="note small" role="status"></p><div id="reference-list" aria-live="polite"></div></div>
+<div class="material-composer-actions"><button id="attach-references" type="button" class="secondary" aria-describedby="references-help">添加资料</button><button id="start" type="submit">分析课程</button></div>
+</div>
+<input id="references" type="file" hidden aria-label="添加参考资料（可选）" multiple accept=".pdf,.docx,.pptx,.txt,.md,.png,.jpg,.jpeg,.webp" aria-describedby="references-help">
+<p id="material-input-help" class="small">链接和说明一起填写，资料按需添加。题型、题量和难度在分析后设置。</p>
+<details class="help material-help"><summary>材料要求与使用说明</summary>
+<p class="small">一次分析一个B站分集。多分集课程请复制要考的那一集链接，例如 <code>?p=2</code> 表示第2集。课程说明可选，最多2000字。</p>
+<p id="references-help" class="small">参考资料最多5份，每份20MB，支持PDF、DOCX、PPTX、TXT、MD和常见图片。添加后逐份选择用途并核对读取结果。</p>
+<p class="small">讲义和课件辅助理解已教内容；教学要求决定范围内的重点；样卷参考题型与风格。资料不能增加视频未教的知识。扫描件和复杂公式请核对预览，旧版DOC、PPT需另存为新格式。</p></details>
+<button id="open-model" type="button" class="secondary" hidden>去配置模型</button><p id="start-note" class="note" role="status"></p>
+</form></details></section>
+<section id="jobs-section" tabindex="-1" aria-labelledby="workspace-title"><div id="jobs" aria-live="polite"></div></section>
+<section id="job-details-section" class="job job-completed job-records" hidden><h2>任务依据与记录</h2><div id="job-details"></div></section>
+</div>
+</main>
+<dialog id="history-panel" class="settings-dialog history-dialog" aria-labelledby="history-title">
+<div class="settings-dialog-header"><div class="history-dialog-title"><h2 id="history-title">组卷任务</h2><span id="history-count" class="history-count"></span></div><button id="close-history" type="button" class="secondary" data-icon-only="x" aria-label="关闭任务列表" title="关闭任务列表"></button></div>
+<div class="history-dialog-controls">
+<div class="history-toolbar"><input id="history-query" type="search" aria-label="搜索课程名称或任务编号" placeholder="搜索课程名称或任务编号" autocomplete="off"><select id="history-filter" aria-label="筛选任务状态"><option value="all">全部状态</option><option value="active">处理中</option><option value="attention">待处理</option><option value="paused">已暂停</option><option value="completed">已完成</option></select></div>
+<p id="history-results" class="history-results" role="status"></p></div>
+<div id="history-scroll" class="history-scroll" tabindex="0" role="region" aria-label="可滚动的任务列表"><div id="history" class="history-list" role="list" aria-label="组卷任务列表"></div>
+<div id="history-empty" class="history-empty" hidden><p>没有符合条件的任务</p><button id="history-reset" type="button" class="secondary">重置筛选</button></div>
+</div></dialog>
+<dialog id="browser-panel" class="settings-dialog" aria-labelledby="browser-title">
+<div class="settings-dialog-header"><h2 id="browser-title">正常Chrome连接</h2><button id="close-browser-panel" class="secondary" type="button">关闭说明</button></div>
+<div class="settings-dialog-body"><h3>组卷助手 · 不使用调试器</h3><p>本项目专用扩展，在普通Chrome中读取题库页面、使用官网组卷并下载。无需微软Playwright扩展，也不会显示“正在调试此浏览器”。</p>
+<ol><li>点击“打开助手文件夹”。</li><li>在Chrome地址栏打开 <code>chrome://extensions</code>，开启开发者模式，选择“加载已解压的扩展程序”，选中刚才的文件夹。</li><li>用普通Chrome打开本地组卷网页，点击下方“连接组卷助手”。</li></ol>
+<p class="small">权限限于组卷网、学科网登录页及本机连接；不申请调试器、Cookie或所有网站权限。下载权限可读取浏览器下载记录，程序只处理任务触发的官网Word下载。遇到官网验证仍须你手动完成，不保证官网放行。</p>
+<div class="workspace-actions"><button id="assistant-folder" type="button" class="secondary">打开助手文件夹</button><button id="assistant-connect" type="button">连接组卷助手</button><button id="assistant-disconnect" type="button" class="secondary" disabled>断开助手</button></div><p id="assistant-note" class="note" role="status"></p>
+<details id="legacy-browser-options" class="help"><summary>旧版Playwright连接与专用浏览器</summary><p>旧版使用微软官方Playwright扩展，会建立浏览器调试连接；若验证不兼容，请使用上方组卷助手。</p>
+<ol><li>核对官方扩展及Chrome显示的权限，然后自行决定是否安装。</li><li>点击下方连接，在Chrome中确认本次连接授权。</li><li>保持Chrome打开，返回原任务点击继续。</li></ol>
+<p>官方授权可能覆盖整个浏览器，包括已登录会话、Cookie和其他标签页；勾选标签不是严格的权限隔离。扩展可能记住授权并允许后续重连，可通过扩展的“Manage clients”管理或撤销。</p>
+<p class="small">本工具的代码只操作任务创建的组卷网页面，不导出或保存日常浏览器Cookie，但这不缩小官方扩展本身的权限。可使用只登录组卷网的独立Chrome用户配置。连接不代表官网已放行自动取题；出现验证仍由你手动处理。</p>
+<p><a id="chrome-store" class="surface-link" href="https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm" target="_blank" rel="noopener noreferrer">查看微软官方扩展与权限</a> · <a class="surface-link" href="https://github.com/microsoft/playwright/tree/main/packages/extension#readme" target="_blank" rel="noopener noreferrer">官方说明</a></p>
+<div class="workspace-actions"><button id="chrome-connect" type="button">连接并使用正常Chrome</button><button id="chrome-disconnect" class="secondary" type="button" disabled>断开连接</button><button id="chrome-dedicated" class="secondary" type="button">切回专用浏览器</button></div>
+<p class="small">遇到官网安全验证时，任务会自动暂停并释放调试连接，保留验证页。请等顶部调试提示消失后手动验证；通过后再连接Chrome并继续原任务，无需停用扩展。</p>
+<p id="chrome-note" class="note" role="status">尚未连接。</p></details></div></dialog>
+<dialog id="model-panel" class="settings-dialog" aria-labelledby="model-settings-title">
+<div class="settings-dialog-header"><h2 id="model-settings-title">模型设置</h2><button id="close-model" type="button" class="secondary">关闭设置</button></div>
+<div class="settings-dialog-body"><p class="small">配置供后续任务共用；修改后点击“保存并测试”生效。</p><form id="model-form"><label for="base">服务地址</label><input id="base" type="url" value="https://api.deepseek.com" required>
+<label for="model">模型标识</label><input id="model" value="deepseek-flash" required list="models"><datalist id="models"></datalist>
+<label for="key">API密钥</label><input id="key" type="password" autocomplete="new-password" placeholder="已存密钥不回显，留空保留">
+<p id="key-state" class="small">正在读取配置…</p><button type="submit">保存并测试</button><button id="clear-key" class="secondary" type="button">清除密钥</button>
+<p id="model-note" class="note" role="status"></p></form></div></dialog>
+<dialog id="bili-panel" class="settings-dialog" aria-labelledby="bili-settings-title">
+<div class="settings-dialog-header"><h2 id="bili-settings-title">B站登录</h2><button id="close-bili" type="button" class="secondary">关闭扫码</button></div>
+<div class="settings-dialog-body"><p class="small">公开课程通常无需登录；读取课程受限时，用B站 App 扫码并在手机上确认。</p>
+<p id="bili-state" class="small"></p><button id="bili-start" class="secondary" type="button">获取B站登录二维码</button>
+<div id="bili-qr" class="bili-qr" hidden><img id="bili-qr-image" alt="B站登录二维码"></div>
+<p id="bili-note" class="note" role="status"></p></div></dialog>
+<dialog id="usage-help" class="usage-help" aria-labelledby="usage-help-title">
+<div class="usage-help-header"><h2 id="usage-help-title">使用帮助</h2><button id="close-help" type="button" autofocus>关闭帮助</button></div>
+<div class="usage-help-content"><h3>会得到哪些文件？</h3><ul><li>学生卷 Word：学科网官网生成，不含答案。</li><li>教师版 Word：含官方答案与解析。</li><li>题目来源、课程范围、核验摘要及教学匹配说明，可在本页预览或下载。</li></ul><p>下载前需有对应题目、解析的查看和导出权限。</p></div>
+</dialog>
+<dialog id="file-preview" class="file-preview" aria-labelledby="file-preview-title">
+<div class="file-preview-header"><div><p class="eyebrow">资料预览</p><h2 id="file-preview-title"></h2><p id="file-preview-name" class="small"></p></div><button id="file-preview-close" type="button" autofocus>关闭预览</button></div>
+<div class="file-preview-toolbar"><p class="small">可直接阅读，也可保存原文件。</p><a id="file-preview-download" class="surface-link">下载原文件</a></div>
+<div id="paper-preview-switches" class="paper-preview-switches" hidden></div>
+<div id="file-preview-message" class="note" role="status"></div><div id="file-preview-content" class="file-preview-content"></div>
+</dialog>
+<script>__AWE_ICON_SCRIPT__
+__AWE_SCRIPT__
+__AWE_EVIDENCE_SCRIPT__
+__AWE_PREVIEW_SCRIPT__</script></body></html>

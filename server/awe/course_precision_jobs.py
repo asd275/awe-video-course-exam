@@ -5,41 +5,91 @@ from pathlib import Path
 from collections import Counter
 from .course_core import NeedAction,atomic_json,request_dict
 from .course_resume import StageMemo,fingerprint,seal_question,usable_question
-from .course_precision import evidence_sources,validate_blueprint,validate_fit,check_assembly
-from .course_search import plan_routes
+from .course_precision import evidence_sources,validate_blueprint,validate_fit,check_assembly,blueprint_conflict,generated_blueprint
+from .course_search import plan_routes,CATALOG_VERSION,SEARCH_VERSION,course_scopes,next_route_page,candidate_relevance
+from .course_paper_audit import checked_paper_audit
 
 
 def question_key(question):
-    return fingerprint({k:v for k,v in question.items() if k not in ('retrieval_origins','selection_reason','teaching_fit')})
+    return fingerprint({'representation':2,'question':{k:v for k,v in question.items() if k not in ('retrieval_origins','selection_reason','teaching_fit')}})
+
+
+def retrieval_diagnostics(candidates,verified,fits,scopes):
+    """读取失败和教学不适配分开计数；延后候选不视为已排除。"""
+    ranks=Counter(candidate_relevance(q,scopes) for q in candidates.values())
+    failed=sum(key not in fits and record.get('invalid') is True and
+        record.get('input')==question_key(candidates[key]) for key,record in verified.items() if key in candidates)
+    rejected=Counter(fit.get('rejection_kind','other') for fit in fits.values() if not fit['eligible'])
+    return {'same_topic':ranks[2],'uncertain_topic':ranks[1],'deferred_topic':ranks[0],
+        'source_read_failed':failed,'reading_insufficient':failed+rejected['unreadable'],
+        'pending':max(0,len(candidates)-len(fits)-failed),'rejection_counts':dict(rejected)}
 
 
 def run_precision(manager,identity,request,material,analysis,references,root,output,get_model,get_bank,get_context,set_stage,reuse):
     base_key=fingerprint({'version':1,'request':request_dict(request),'material':material,'analysis':analysis,'references':references})
-    base=StageMemo(root/'precision',base_key);sources=evidence_sources(material)
+    base=StageMemo(root/'precision',base_key)
+    sources=evidence_sources(material,enhanced=manager.store.get(identity).get('material_context_version')==1)
     set_stage('制定组卷目标','正在整理已教知识、方法及对应视频证据')
     saved=base.read('目标清单.json',{})
     if saved:
         blueprint=validate_blueprint(saved['plan'],sources,request);reuse('组卷目标和教学证据')
     else:
-        feedback=''
+        allocation=None
+        draft=base.read('目标草稿.json',{})
+        validation_errors=draft.get('validation_errors',[])
+        if not isinstance(validation_errors,list):validation_errors=[]
+        previous=draft.get('value');feedback=''
+        if isinstance(previous,dict):
+            try:
+                conflict=blueprint_conflict(previous)
+                if conflict:feedback='上一版报告了冲突，请核实原因并明确返回has_conflict布尔值：'+conflict
+                else:
+                    blueprint,allocation=generated_blueprint(previous,sources,request)
+                    reuse('已保存的组卷方案草稿')
+            except ValueError as error:feedback=str(error)
+        else:previous=None
         for attempt in range(3):
-            raw=get_model().blueprint({**analysis,'blueprint_feedback':feedback},sources,request,references)
-            if raw.get('conflict'):raise NeedAction('requirements_unmet','教学目标与要求存在冲突：'+str(raw['conflict'])[:500])
-            try:blueprint=validate_blueprint(raw,sources,request);break
-            except ValueError as error:
+            if previous is not None and not feedback:break
+            set_stage('制定组卷目标','正在修正组卷方案的校验问题（第'+str(attempt+1)+'次）' if previous is not None else '正在根据课程分析制定组卷方案')
+            context={**analysis,'blueprint_feedback':feedback}
+            if previous is not None:context['blueprint_draft']=previous
+            try:raw=get_model().blueprint(context,sources,request,references)
+            except NeedAction as error:
+                if error.status!='selection_invalid':raise
                 feedback=str(error)
-                if attempt==2:raise NeedAction('selection_invalid','模型未能形成有视频依据的目标清单：'+feedback) from None
-        saved={'plan':blueprint,'approved':not manager.store.get(identity).get('review_blueprint',False)}
+                if attempt==2:raise
+                continue
+            base.save('目标草稿.json',{'value':raw,'validation_error':'等待校验','validation_errors':validation_errors[-12:]})
+            try:
+                conflict=blueprint_conflict(raw)
+                if conflict:raise NeedAction('requirements_unmet','教学目标与要求存在冲突：'+conflict[:500])
+                blueprint,allocation=generated_blueprint(raw,sources,request)
+                base.save('目标草稿.json',{'value':raw,'validation_error':'','validation_errors':validation_errors[-12:],'quota_allocation':allocation})
+                break
+            except ValueError as error:
+                feedback=str(error);previous=raw
+                validation_errors.append(feedback)
+                base.save('目标草稿.json',{'value':raw,'validation_error':feedback,'validation_errors':validation_errors[-12:]})
+                if attempt==2:raise NeedAction('selection_invalid','组卷方案校验未通过：'+feedback+'。课程分析和方案草稿已保存，重试时只修正方案，无需重新分析视频') from None
+        saved={'plan':blueprint,'approved':not manager.store.get(identity).get('review_blueprint',False),'quota_allocation':allocation}
         base.save('目标清单.json',saved)
-    manager.store.update(identity,blueprint=blueprint,blueprint_key=fingerprint(blueprint),precision_base_key=base_key)
+    if manager.store.get(identity).get('plan_review_pending'):
+        saved['approved']=not manager.store.get(identity).get('review_blueprint',True);base.save('目标清单.json',saved)
+        manager.store.update(identity,plan_review_pending=False)
+    manager.store.update(identity,blueprint=blueprint,blueprint_key=fingerprint(blueprint),precision_base_key=base_key,
+        blueprint_allocation=saved.get('quota_allocation'))
     if not saved.get('approved'):
-        raise NeedAction('needs_blueprint','组卷目标已准备好，可调整各考点题量、题型和侧重，然后点击“按此目标开始找题”')
+        raise NeedAction('needs_blueprint','组卷方案已准备好，请核对各考点题量、题型和视频依据，再点击“确认方案，开始找题”')
     memo=StageMemo(root/'precision'/'stages',fingerprint({'base':base_key,'blueprint':blueprint}))
     candidates=memo.read('候选原题.json',{})
+    snapshot_failures=memo.read('候选保存问题.json',{})
     verified=memo.read('原题核验.json',{})
     reviews=memo.read('逐题适配.json',{})
+    review_drafts=memo.read('逐题核验草稿.json',{})
     pages=memo.read('检索页进度.json',{})
+    visited_pages=memo.read('访问页缓存.json',{})
     report=memo.read('检索说明.json',{})
+    retrieval_scopes=course_scopes(analysis,base.read('官网目录.json',{}).get('entries',[]))
     goals={x['id']:x for x in blueprint['objectives'] if x['target_count']}
     image_checks={}
     def local_usable(question):
@@ -64,175 +114,364 @@ def run_precision(manager,identity,request,material,analysis,references,root,out
             and x.get('input')==question_key(candidates[key]) and local_usable(x['question'])}
 
     def invalidate(identity):
-        candidates.pop(identity,None);verified.pop(identity,None);reviews.pop(identity,None)
+        candidates.pop(identity,None);verified.pop(identity,None);reviews.pop(identity,None);review_drafts.pop(identity,None)
         for page in pages.values():
             if identity in page.get('ids',[]):page['complete']=False
-        for name,value in [('候选原题.json',candidates),('原题核验.json',verified),('逐题适配.json',reviews),('检索页进度.json',pages)]:memo.save(name,value)
+        for name,value in [('候选原题.json',candidates),('原题核验.json',verified),('逐题适配.json',reviews),('逐题核验草稿.json',review_drafts),('检索页进度.json',pages)]:memo.save(name,value)
 
+    generation=manager.store.get(identity).get('existing_generation')
+    if generation:
+        from .course_existing import existing_plan
+        from .course_core import CourseRequest
+        plan=existing_plan(manager.store.get(identity),root)
+        if plan['revision']!=generation.get('revision') or plan['ids']!=generation.get('ids') or not plan['count']:
+            raise NeedAction('selection_invalid','已确认的现有题目发生变化，已停止生成。请返回调整要求或重新确认现有题目')
+        memo=StageMemo(root/'precision'/'existing',fingerprint({'source':memo.key,'generation':plan['revision']}))
+        excluded=memo.read('整卷排除.json',{})
+        plan=existing_plan(manager.store.get(identity),root,excluded)
+        if not plan['count']:raise NeedAction('requirements_unmet','整卷复核后没有可用题目，已停止找题。请调整要求或继续找题')
+        request=CourseRequest.from_dict(plan['request']);blueprint=plan['blueprint']
+        reuse('已核验的现有题目和用户确认的考点调整')
     finished=memo.read('成品.json',{})
     if finished:
         try:
+            if generation and finished['ids']!=plan['ids']:raise ValueError('现有题目已变化')
             available=valid_questions();fits=current_fits()
             selected,estimate=check_assembly(finished['ids'],list(available.values()),fits,blueprint,request)
             audit=finished['audit']
-            if audit.get('approved') is not True or audit.get('duplicate_ids')!=[] or audit.get('out_of_scope_ids')!=[]:raise ValueError('未通过整卷检查')
+            if audit.get('approved') is not True or audit.get('duplicate_ids')!=[] or audit.get('out_of_scope_ids')!=[] or audit.get('incomplete_ids',[])!=[]:raise ValueError('未通过整卷检查')
             reuse('逐题教学适配和整卷检查')
         except (ValueError,KeyError,TypeError):finished={}
 
+    if not finished and generation:
+        for attempt in range(3):
+            available=valid_questions();fits=current_fits()
+            selected,estimate=check_assembly(plan['ids'],list(available.values()),fits,blueprint,request)
+            set_stage('检查现有题目组成的试卷','已停止检索，正在复核范围、重复题目及考点调整；不合适的题会剔除后使用剩余题目')
+            audit=checked_paper_audit(get_model,blueprint,selected,request,references,memo,set_stage)
+            bad=set(audit['duplicate_ids']+audit['out_of_scope_ids']+audit.get('incomplete_ids',[]))
+            if bad:
+                for key in sorted(bad):excluded[key]=audit['feedback'][:800]
+                memo.save('整卷排除.json',excluded)
+                plan=existing_plan(manager.store.get(identity),root,excluded)
+                if not plan['count']:raise NeedAction('requirements_unmet','整卷复核后没有可用题目，已停止找题。请调整要求或继续找题')
+                request=CourseRequest.from_dict(plan['request']);blueprint=plan['blueprint']
+                manager.store.update(identity,generated_count=plan['count'],generation_notice=plan['notice']+'整卷复核已剔除'+str(len(excluded))+'道不合适题目。')
+                continue
+            if not audit['approved']:
+                raise NeedAction('requirements_unmet','现有题目整卷检查尚未通过：'+audit['feedback'][:800]+'。已停止找题，可重试检查或调整要求')
+            finished={'ids':plan['ids'],'estimate':estimate,'audit':audit,'feedback':plan['notice']}
+            memo.save('成品.json',finished);break
+        if not finished:raise NeedAction('selection_invalid','已剔除整卷复核中不合适的题目，进度已保存，可重试检查剩余题目；不会重新找题')
+
+    feedback='';last_failure='selection_invalid'
+
+    def record_progress(round_number,fits=None):
+        fits=current_fits() if fits is None else fits
+        counts=Counter(x['objective_id'] for x in fits.values() if x['eligible'])
+        progress={'round':round_number,'candidates':len(candidates),'reviewed':len(fits),
+            'eligible':sum(counts.values()),'deficits':{key:max(0,goal['target_count']-counts[key]) for key,goal in goals.items()},
+            'diagnostics':retrieval_diagnostics(candidates,verified,fits,retrieval_scopes)}
+        manager.store.update(identity,precision_progress=progress)
+        return progress
+
+    def assess_candidates(round_number,limit=None,allow_deferred=False):
+        set_stage('逐题核验题干和官方解析','只补识别及核验尚未完成的原题')
+        pending=[]
+        def assess_pending():
+            if not pending:return
+            group=list(pending);pending.clear()
+            for q in group:
+                # A malformed existing verdict must be reassessed, not hidden
+                # by restoring a different draft over it.
+                if q['id'] in reviews:continue
+                previous=review_drafts.get(q['id'],{})
+                if previous.get('input')!=question_key(q) or not isinstance(previous.get('value'),dict):continue
+                try:fit=validate_fit(previous['value'],q,blueprint)
+                except ValueError:continue
+                reviews[q['id']]={'input':question_key(q),'fit':fit}
+                memo.save('逐题适配.json',reviews);reuse('已保存的逐题核验草稿')
+            for attempt in range(3):
+                missing=[q for q in group if current_fits().get(q['id']) is None]
+                if not missing:return
+                correction={q['id']:review_drafts[q['id']] for q in missing
+                    if q['id'] in review_drafts and review_drafts[q['id']].get('input')==question_key(q)}
+                model_plan={**blueprint,'review_feedback':{key:item.get('validation_error','') for key,item in correction.items()},
+                    'review_drafts':{key:item.get('value') for key,item in correction.items() if item.get('value') is not None}}
+                set_stage('逐题核对已教知识与方法',f"正在核对{len(missing)}道原题的实际解法；已保存{len(current_fits())}道核验结论")
+                expected={q['id']:q for q in missing}
+                try:values=get_model().assess_questions(model_plan,missing,request,references)
+                except NeedAction as error:
+                    if error.status!='selection_invalid':raise
+                    for key,q in expected.items():
+                        previous=review_drafts.get(key,{})
+                        review_drafts[key]={'input':question_key(q),'value':previous.get('value'),'validation_error':str(error)}
+                    memo.save('逐题核验草稿.json',review_drafts);record_progress(round_number)
+                    if attempt==2:raise
+                    continue
+                if not isinstance(values,list) or len(values)!=len(expected) or any(not isinstance(x,dict) or not isinstance(x.get('id'),str) for x in values) or {x['id'] for x in values}!=set(expected) or len({x['id'] for x in values})!=len(values):
+                    message='模型逐题核验题号不完整或重复，请为每个输入题号且仅为该题号返回一次结论'
+                    for key,q in expected.items():review_drafts[key]={'input':question_key(q),'value':None,'validation_error':message}
+                    memo.save('逐题核验草稿.json',review_drafts);record_progress(round_number)
+                    if attempt==2:raise NeedAction('selection_invalid',message+'；已有核验结果已保留')
+                    continue
+                errors=[]
+                for value in values:
+                    q=expected[value['id']]
+                    review_drafts[q['id']]={'input':question_key(q),'value':value,'validation_error':'等待校验'}
+                    memo.save('逐题核验草稿.json',review_drafts)
+                    try:fit=validate_fit(value,q,blueprint)
+                    except ValueError as error:
+                        message='题号'+q['id']+'：'+str(error);errors.append(message)
+                        review_drafts[q['id']]['validation_error']=message
+                        memo.save('逐题核验草稿.json',review_drafts);continue
+                    review_drafts[q['id']]['validation_error']='';memo.save('逐题核验草稿.json',review_drafts)
+                    reviews[q['id']]={'input':question_key(q),'fit':fit};memo.save('逐题适配.json',reviews)
+                record_progress(round_number)
+                if not errors:return
+                if attempt==2:raise NeedAction('selection_invalid','逐题核验未通过证据与方法校验：'+errors[0]+'；已保存核验结论与出错题草稿，重试只补尚未通过的题')
+
+        ordered=sorted(candidates.items(),key=lambda item:-candidate_relevance(item[1],retrieval_scopes))
+        processed=0
+        for index,(key,question) in enumerate(ordered,1):
+            if limit is not None and processed>=limit:break
+            if not allow_deferred and candidate_relevance(question,retrieval_scopes)==0:continue
+            if key in current_fits():continue
+            if not local_usable(question):invalidate(key);continue
+            record=verified.get(key,{})
+            from .course_bank import ANSWER_READER_VERSION
+            if record.get('input')==question_key(question) and record.get('invalid') and record.get('reading_version')==ANSWER_READER_VERSION:continue
+            if record.get('input')==question_key(question) and local_usable(record.get('question',{})):
+                q=record['question'];reuse('已核验的原题和官方解析')
+            else:
+                set_stage('读取原题及官方解析',f'核验候选{index}/{len(candidates)}，读取实际解题方法')
+                try:
+                    reader=get_bank()
+                    described=reader.describe([question],root)
+                    if not described:raise ValueError('题干识别未通过')
+                    q=reader.describe_answer(reader.materialize(described[0],root))
+                    q=seal_question(q)
+                except NeedAction as error:
+                    if error.status in ('needs_login','needs_manual_verification'):invalidate(key)
+                    raise
+                except ValueError as error:
+                    verified[key]={'input':question_key(question),'invalid':True,'reading_version':ANSWER_READER_VERSION,
+                        'reason':str(error)[:200]};memo.save('原题核验.json',verified);processed+=1;continue
+                verified[key]={'input':question_key(question),'question':q};memo.save('原题核验.json',verified)
+            review=reviews.get(key,{})
+            if key in current_fits():reuse('逐题教学适配结论')
+            else:pending.append(q)
+            processed+=1
+            if len(pending)>=4:
+                assess_pending()
+                counts=Counter(x['objective_id'] for x in current_fits().values() if x['eligible'])
+                if all(counts[key]>=goal['target_count']*2 for key,goal in goals.items()):break
+        assess_pending()
+        return processed
+
+    def assemble_available(round_number):
+        nonlocal selected,estimate,audit,finished,feedback,last_failure
+        available=valid_questions();fits=current_fits()
+        counts=Counter(x['objective_id'] for x in fits.values() if x['eligible'])
+        deficits={key:max(0,goal['target_count']-counts[key]) for key,goal in goals.items()}
+        record_progress(round_number,fits)
+        if any(deficits.values()):return False
+        eligible=[available[key] for key,fit in fits.items() if fit['eligible'] and key in available]
+        for attempt in range(3):
+            set_stage('按目标组卷并检查整卷','核对考点配额、题型、重复程度、教学梯度及逐题用时合计')
+            choice=get_model().assemble(blueprint,eligible,fits,request,feedback,references)
+            satisfied=choice.get('requirements_satisfied');explanation=choice.get('requirements_feedback')
+            if not isinstance(satisfied,bool) or not isinstance(explanation,str) or not explanation.strip():
+                feedback='必须返回requirements_satisfied布尔值及非空requirements_feedback，核对目标、补充要求和参考资料';continue
+            if not satisfied:feedback=explanation[:1000];last_failure='requirements_unmet';continue
+            try:selected,estimate=check_assembly(choice.get('selected_ids'),eligible,fits,blueprint,request)
+            except ValueError as error:
+                feedback=str(error);last_failure='time_exceeded' if request.time_limit and '超过' in feedback else 'selection_invalid';continue
+            audit=checked_paper_audit(get_model,blueprint,selected,request,references,memo,set_stage)
+            bad=audit['duplicate_ids']+audit['out_of_scope_ids']+audit['incomplete_ids']
+            if not audit['approved'] or bad:
+                feedback=audit['feedback'][:1200]
+                for key in set(bad):
+                    reviews[key]['fit']={'id':key,'eligible':False,'reason':'整卷复核排除：'+feedback[:500]}
+                memo.save('逐题适配.json',reviews)
+                if bad:break
+                continue
+            finished={'ids':[q['id'] for q in selected],'estimate':estimate,'audit':audit,'feedback':explanation}
+            memo.save('成品.json',finished);return True
+        return False
+
+    if not finished and not generation and candidates:
+        set_stage('优先核验本地候选','先核验已保存的原题和官方解析；此步骤不访问题库，不等待官网验证')
+        local_round=max(1,manager.store.get(identity).get('search_rounds_completed',0)+1)
+        while assess_candidates(local_round,limit=8):
+            if assemble_available(local_round):break
+
     if not finished:
         catalog=base.read('官网目录.json',{})
-        if not catalog:
+        if not catalog or catalog.get('version')!=CATALOG_VERSION:
             set_stage('读取官网知识点与章节目录','优先读取同学段学科的实际目录入口')
-            catalog=get_bank(True).catalog(analysis);base.save('官网目录.json',catalog)
+            catalog={**get_bank(True).catalog(analysis),'version':CATALOG_VERSION};base.save('官网目录.json',catalog)
         else:reuse('官网知识点与章节目录')
         catalog_entries=catalog.get('entries',[])
-        all_routes=plan_routes(blueprint,catalog_entries)
+        retrieval_scopes=course_scopes(analysis,catalog_entries)
+        all_routes=plan_routes(blueprint,catalog_entries,analysis=analysis)
         matched={x['objective_id'] for x in all_routes if x['kind']!='关键词'}
         warnings=list(catalog.get('warnings',[]))
         for key,goal in goals.items():
-            if key not in matched:warnings.append(f"{goal['title']}：官网目录未匹配，使用目标检索词及同义说法")
-        report.update(directory_count=len(catalog_entries),warnings=list(dict.fromkeys(warnings)),
-            routes=[{k:x[k] for k in ('objective_id','kind','name')} for x in all_routes])
+            if key not in matched:warnings.append(f"{goal['title']}：尚未匹配同主题官方目录，仅使用有效的通用知识点名称补充检索")
+        report.update(strategy_version=SEARCH_VERSION,scopes=course_scopes(analysis,catalog_entries),directory_count=len(catalog_entries),warnings=list(dict.fromkeys(warnings)),
+            routes=[{k:x[k] for k in ('objective_id','kind','name','official_name','official_url') if k in x} for x in all_routes],
+            retrieval_policy='按官方知识点和解题方法目录定向召回，官方标准名称关键词补充；同主题优先核验，保留未读题与待核对候选，每批结果反馈实际缺口')
         memo.save('检索说明.json',report);manager.store.update(identity,retrieval_report=report)
-        feedback='';assembled=False
-        for round_index in range(3):
+        assembled=False
+        job=manager.store.get(identity)
+        guided=bool(job.get('workflow_version'))
+        previous_round=(job.get('precision_progress') or {}).get('round') or 1
+        allowed_rounds=job.get('search_round_limit',previous_round) if guided else 3
+        start_round=job.get('search_rounds_completed',0) if guided else 0
+        if guided and start_round>=max(1,allowed_rounds):
+            from .course_workflow import search_summary
+            set_stage('等待选择是否继续找题','本轮找题已结束，进度已保存')
+            raise NeedAction('needs_search_decision',search_summary(job))
+        for round_index in range(start_round,max(1,allowed_rounds)):
+            baseline=manager.store.get(identity).get('search_round_baseline')
+            if not baseline or baseline.get('round')!=round_index+1:
+                baseline={'round':round_index+1,'candidates':len(candidates),'eligible':sum(1 for fit in current_fits().values() if fit['eligible'])}
+                manager.store.update(identity,search_round_baseline=baseline)
+            def record_round():
+                result={'round':round_index+1,'new_candidates':max(0,len(candidates)-baseline['candidates']),
+                        'strategy_version':SEARCH_VERSION,
+                        'new_eligible':max(0,sum(1 for fit in current_fits().values() if fit['eligible'])-baseline['eligible'])}
+                history=[item for item in manager.store.get(identity).get('round_history',[]) if item['round']!=round_index+1]
+                manager.store.update(identity,last_round_result=result,round_history=history+[result])
             fits=current_fits();counts=Counter(x['objective_id'] for x in fits.values() if x['eligible'])
             targets=[key for key,goal in goals.items() if counts[key]<goal['target_count']]
             if not targets:targets=list(goals)
-            routes=plan_routes(blueprint,catalog_entries,targets)
+            routes=plan_routes(blueprint,catalog_entries,targets,analysis=analysis)
             route_counts=Counter(x['objective_id'] for x in routes)
-            max_candidates=min(240,max(60,request.count*8))
+            # Leave room for later deficit-specific rounds; a full first pool
+            # must not silently turn all subsequent rounds into no-ops.
+            max_candidates=min(240,max(60,request.count*8)*(round_index+1))
             for route in routes:
+                current_counts=Counter(fit['objective_id'] for fit in current_fits().values() if fit['eligible'])
+                if current_counts[route['objective_id']]>=goals[route['objective_id']]['target_count']*2:
+                    continue
                 page_id=f"{route['id']}:{round_index+1}";state=pages.get(page_id,{})
-                if state.get('complete') and all(key in candidates and local_usable(candidates[key]) for key in state.get('ids',[])):
+                goal=goals[route['objective_id']]
+                initial_quota=max(4,min(20,math.ceil(goal['target_count']*5/route_counts[route['objective_id']])))
+                quota=min(20,initial_quota*(round_index+1))
+                enough=state.get('exhausted') or state.get('quota',len(state.get('ids',[])))>=quota
+                if state.get('strategy_version')==SEARCH_VERSION and state.get('complete') and enough and all(key in candidates and local_usable(candidates[key]) for key in state.get('ids',[])):
                     reuse('已完成的逐页检索和候选原图');continue
                 if len(candidates)>=max_candidates:break
-                next_url=None
-                if route['kind']!='关键词' and round_index:
-                    previous=pages.get(f"{route['id']}:{round_index}",{})
-                    next_url=previous.get('next_url')
-                    if not next_url:
-                        pages[page_id]={'complete':True,'ids':[],'next_url':None};memo.save('检索页进度.json',pages);continue
-                set_stage('按教学目标检索原题',f"第{round_index+1}/3轮：{goals[route['objective_id']]['title']}，{route['kind']}入口：{route['name']}")
-                online=get_bank(True)
-                if hasattr(online,'open_subject') and getattr(online,'precision_prefix',None)!=analysis['prefix']:online.open_subject(analysis)
-                incoming=online.search_page(route,request.difficulty,round_index+1,next_url)
-                page_ids=[];quota=max(4,min(20,math.ceil(goals[route['objective_id']]['target_count']*5/route_counts[route['objective_id']])))
-                for question in incoming['questions']:
+                page_number,next_url,exhausted=next_route_page(pages,route,round_index)
+                if exhausted:
+                    pages[page_id]={'complete':True,'ids':[],'next_url':None,'page_number':page_number,'exhausted':True,'route_exhausted':True};memo.save('检索页进度.json',pages);continue
+                round_label=f'第{round_index+1}轮' if guided else f'第{round_index+1}/3轮'
+                set_stage('按教学目标检索原题',f"{round_label}：{goals[route['objective_id']]['title']}，{route['kind']}入口：{route['name']}")
+                from .course_search import keyword_url
+                request_url=(next_url or keyword_url(route['keyword'],request.difficulty,page_number)) if route['kind']=='关键词' else (next_url or route['url'])
+                visit_key=fingerprint({'prefix':analysis['prefix'],'url':request_url.rstrip('/'),'difficulty':request.difficulty,
+                    'page':page_number,'types':sorted(goal['question_types']),'strategy_version':SEARCH_VERSION,
+                    'include_unscoped':round_index>=2})
+                cached=visited_pages.get(visit_key,{})
+                valid_cache=bool(cached and (cached.get('round')==round_index+1 or not cached.get('unread')) and
+                    cached.get('selection_limit',0)>=quota and
+                    all(key in candidates and local_usable(candidates[key]) for key in cached.get('ids',[])))
+                online=None;bounded=False
+                if valid_cache:
+                    reuse('同一题库页面与已保存候选，不重复访问官网')
+                    incoming={**cached,'questions':[candidates[key] for key in cached['ids']]};bounded=True
+                else:
+                    online=get_bank(True)
+                    bounded=getattr(online,'supports_bounded_search',False) is True
+                    if bounded:
+                        online.include_unscoped=round_index>=2
+                        online.known_questions={key:q for key,q in candidates.items() if q.get('source_format_version')==2 and local_usable(q)}
+                        online.skip_question_ids=set(cached.get('seen_ids',cached.get('ids',[]))) & online.known_questions.keys() if cached and cached.get('round',0)<round_index+1 and cached.get('unread') else set()
+                        online.new_question_limit=max_candidates-len(candidates);online.question_limit=quota
+                    if hasattr(online,'question_types'):online.question_types=list(goal['question_types'])
+                    if hasattr(online,'open_subject') and getattr(online,'precision_prefix',None)!=analysis['prefix']:online.open_subject(analysis)
+                    incoming=online.search_page(route,request.difficulty,page_number,next_url)
+                page_ids=[]
+                matching=[q for q in incoming['questions'] if not goal['question_types'] or q.get('type') in goal['question_types']]
+                for question in matching:
                     if len(page_ids)>=quota or len(candidates)>=max_candidates:break
-                    goal=goals[route['objective_id']]
-                    if goal['question_types'] and question.get('type') not in goal['question_types']:continue
                     key=question['id']
-                    if key in candidates and local_usable(candidates[key]):value=candidates[key]
+                    if key in candidates and candidates[key].get('source_format_version')==2 and local_usable(candidates[key]):value=candidates[key]
                     else:
-                        try:value=seal_question(get_bank(True).snapshot(question,root))
-                        except ValueError:continue
+                        try:value=seal_question({**get_bank(True).snapshot(question,root),'source_format_version':2})
+                        except ValueError as error:
+                            # 这些异常由本地原图和内容校验产生，不保存请求地址或原始响应。
+                            snapshot_failures[key]={'stage':'保存候选','reason':str(error)[:200]}
+                            memo.save('候选保存问题.json',snapshot_failures)
+                            continue
                     origins=value.get('retrieval_origins',[])
-                    origin={k:route[k] for k in ('objective_id','kind','name')}
+                    origin={k:route[k] for k in ('objective_id','kind','name','scopes') if k in route}
                     if origin not in origins:origins=origins+[origin]
                     candidates[key]={**value,'retrieval_origins':origins};page_ids.append(key)
                     memo.save('候选原题.json',candidates)
-                pages[page_id]={'complete':True,'ids':page_ids,'next_url':incoming.get('next_url')}
+                pages[page_id]={'complete':True,'strategy_version':SEARCH_VERSION,'ids':page_ids,'next_url':incoming.get('next_url'),
+                    'page_number':page_number,'quota':len(page_ids),'exhausted':not incoming.get('unread') and len(page_ids)>=len(matching),
+                    'unread':bool(incoming.get('unread')),'page_url':incoming.get('page_url') or request_url,
+                    'route_exhausted':bool(incoming.get('route_exhausted')),
+                    'request_url':request_url}
                 memo.save('检索页进度.json',pages)
+                if bounded:
+                    visited_pages[visit_key]={'ids':page_ids,'next_url':incoming.get('next_url'),'unread':bool(incoming.get('unread')),
+                        'page_url':incoming.get('page_url') or request_url,'round':round_index+1,'selection_limit':quota}
+                    visited_pages[visit_key]['route_exhausted']=bool(incoming.get('route_exhausted'))
+                    visited_pages[visit_key]['seen_ids']=list(dict.fromkeys(cached.get('seen_ids',cached.get('ids',[]))+page_ids))
+                    memo.save('访问页缓存.json',visited_pages)
+                deferred=(incoming.get('selection') or {}).get('topic_deferred_ids',[])
+                if deferred:
+                    report.setdefault('topic_deferred',{})[route['id']]={'count':len(deferred),'ids':deferred,'name':route['name']}
+                    memo.save('检索说明.json',report);manager.store.update(identity,retrieval_report=report)
+                cleanup=getattr(online,'release_search_details',None)
+                if callable(cleanup):cleanup()
+                known_fits=current_fits()
+                unreviewed=sum(key not in known_fits and not verified.get(key,{}).get('invalid') and candidate_relevance(q,retrieval_scopes)>0 for key,q in candidates.items())
+                if unreviewed>=8:
+                    assess_candidates(round_index+1,limit=8,allow_deferred=round_index>=2)
+                    if assemble_available(round_index+1):assembled=True;break
 
-            set_stage('逐题核验题干和官方解析','只补识别及核验尚未完成的原题')
-            pending=[]
-            def assess_pending():
-                if not pending:return
-                group=list(pending);pending.clear()
-                for attempt in range(2):
-                    missing=[q for q in group if current_fits().get(q['id']) is None]
-                    if not missing:return
-                    set_stage('逐题核对已教知识与方法',f"正在核对{len(missing)}道原题的实际解法；已保存{len(current_fits())}道核验结论")
-                    values=get_model().assess_questions(blueprint,missing,request,references)
-                    expected={q['id']:q for q in missing}
-                    if not isinstance(values,list) or len(values)!=len(expected) or any(not isinstance(x,dict) or not isinstance(x.get('id'),str) for x in values) or {x['id'] for x in values}!=set(expected) or len({x['id'] for x in values})!=len(values):
-                        raise NeedAction('selection_invalid','模型逐题核验题号不完整或重复，未导出试卷；已有核验结果已保留')
-                    errors=[]
-                    for value in values:
-                        q=expected[value['id']]
-                        try:fit=validate_fit(value,q,blueprint)
-                        except ValueError as error:errors.append(str(error));continue
-                        reviews[q['id']]={'input':question_key(q),'fit':fit};memo.save('逐题适配.json',reviews)
-                    if not errors:return
-                    if attempt==1:raise NeedAction('selection_invalid','逐题核验未通过证据与方法校验：'+errors[0])
-
-            for index,(key,question) in enumerate(list(candidates.items()),1):
-                if not local_usable(question):invalidate(key);continue
-                record=verified.get(key,{})
-                if record.get('input')==question_key(question) and record.get('invalid'):continue
-                if record.get('input')==question_key(question) and local_usable(record.get('question',{})):
-                    q=record['question'];reuse('已核验的原题和官方解析')
-                else:
-                    set_stage('读取原题及官方解析',f'核验候选{index}/{len(candidates)}，读取实际解题方法')
-                    try:
-                        reader=get_bank()
-                        described=reader.describe([question],root)
-                        if not described:raise ValueError('题干识别未通过')
-                        q=reader.describe_answer(reader.materialize(described[0],root))
-                        q=seal_question(q)
-                    except NeedAction as error:
-                        if error.status=='needs_login':invalidate(key)
-                        raise
-                    except ValueError:
-                        verified[key]={'input':question_key(question),'invalid':True};memo.save('原题核验.json',verified);continue
-                    verified[key]={'input':question_key(question),'question':q};memo.save('原题核验.json',verified)
-                review=reviews.get(key,{})
-                if key in current_fits():reuse('逐题教学适配结论')
-                else:pending.append(q)
-                if len(pending)>=4:
-                    assess_pending()
-                    counts=Counter(x['objective_id'] for x in current_fits().values() if x['eligible'])
-                    if all(counts[key]>=goal['target_count']*2 for key,goal in goals.items()):break
-            assess_pending()
-            available=valid_questions();fits=current_fits()
-            counts=Counter(x['objective_id'] for x in fits.values() if x['eligible'])
-            deficits={key:max(0,goal['target_count']-counts[key]) for key,goal in goals.items()}
-            manager.store.update(identity,precision_progress={'round':round_index+1,'candidates':len(candidates),'reviewed':len(fits),
-                'eligible':sum(counts.values()),'deficits':deficits})
-            if any(deficits.values()):continue
-            eligible=[available[key] for key,fit in fits.items() if fit['eligible'] and key in available]
-            for attempt in range(3):
-                set_stage('按目标组卷并检查整卷','核对考点配额、题型、重复程度、教学梯度及逐题用时合计')
-                choice=get_model().assemble(blueprint,eligible,fits,request,feedback,references)
-                satisfied=choice.get('requirements_satisfied');explanation=choice.get('requirements_feedback')
-                if not isinstance(satisfied,bool) or not isinstance(explanation,str) or not explanation.strip():
-                    feedback='必须返回requirements_satisfied布尔值及非空requirements_feedback，核对目标、补充要求和参考资料';continue
-                if not satisfied:feedback=explanation[:1000];continue
-                try:selected,estimate=check_assembly(choice.get('selected_ids'),eligible,fits,blueprint,request)
-                except ValueError as error:feedback=str(error);continue
-                audit=get_model().audit_paper(blueprint,selected,request,references)
-                ids={q['id'] for q in selected}
-                if not isinstance(audit,dict) or not isinstance(audit.get('approved'),bool) or not isinstance(audit.get('feedback'),str) or not audit['feedback'].strip():
-                    feedback='整卷检查必须明确返回approved布尔值、feedback、duplicate_ids及out_of_scope_ids';continue
-                bad=[]
-                for field in ('duplicate_ids','out_of_scope_ids'):
-                    value=audit.get(field)
-                    if not isinstance(value,list) or any(not isinstance(key,str) or key not in ids for key in value):raise NeedAction('selection_invalid','整卷复核返回了无效题号，已阻止导出')
-                    bad.extend(value)
-                if not audit['approved'] or bad:
-                    feedback=audit['feedback'][:1200]
-                    for key in set(bad):
-                        reviews[key]['fit']={'id':key,'eligible':False,'reason':'整卷复核排除：'+feedback[:500]}
-                    memo.save('逐题适配.json',reviews)
-                    if bad:break
-                    continue
-                finished={'ids':[q['id'] for q in selected],'estimate':estimate,'audit':audit,'feedback':explanation}
-                memo.save('成品.json',finished);assembled=True;break
+            if not assembled:assess_candidates(round_index+1,allow_deferred=round_index>=2)
+            record_round()
+            if not assembled:assembled=assemble_available(round_index+1)
             if assembled:break
         if not assembled:
+            fits=current_fits();counts=Counter(x['objective_id'] for x in fits.values() if x['eligible'])
+            deficits={key:max(0,goal['target_count']-counts[key]) for key,goal in goals.items()}
+            record_progress(round_index+1,fits)
             memo.save('未满足说明.json',{'feedback':feedback,'deficits':deficits})
-            raise NeedAction('insufficient_questions','已按教学目标检索3轮，仍无法同时满足已教方法、题量、题型、重复和时限要求；未导出试卷。'+feedback[:400])
+            if any(deficits.values()):
+                if guided:
+                    from .course_workflow import search_summary
+                    set_stage('等待选择是否继续找题','本轮找题已结束，正在保存进度')
+                    manager.store.update(identity,search_rounds_completed=round_index+1)
+                    message=search_summary(manager.store.get(identity))
+                    raise NeedAction('needs_search_decision',message)
+                missing='；'.join(goals[key]['title']+'还缺'+str(number)+'题' for key,number in deficits.items() if number)
+                raise NeedAction('insufficient_questions','已检索3轮，适配原题仍不足：'+missing+'。可返回调整范围、题量或题型；已有课程分析会保留。'+feedback[:300])
+            raise NeedAction(last_failure,'已有适配候选，但暂未组合出满足要求的试卷。可重试当前步骤，或返回调整要求；未导出试卷。'+feedback[:400])
 
     precision_report={'policy':blueprint['policy'],'selected_ids':[q['id'] for q in selected],'estimated_minutes':estimate,
         'question_checks':[{'id':q['id'],'type':q['type'],**q['teaching_fit']} for q in selected],
-        'paper_audit':audit,'retrieval':report,'notice':'教学适配和用时为模型判断，需教师结合原题与视频证据审阅'}
+        'paper_audit':audit,'retrieval':report,'diagnostics':retrieval_diagnostics(candidates,verified,current_fits(),retrieval_scopes),
+        'notice':'教学适配和用时为模型判断，需教师结合原题与视频证据审阅'}
+    if generation:
+        if excluded:plan['notice']+='整卷复核剔除'+str(len(excluded))+'道不合适题目，具体题号和原因见教学匹配说明。'
+        precision_report['existing_generation']={key:plan[key] for key in ('requested_count','count','coverage_changes','notice')}
+        precision_report['existing_generation']['excluded_questions']=excluded
     final_analysis={**analysis,'blueprint':blueprint,'precision_key':memo.key,'precision_report':precision_report}
     atomic_json(root/'已核验原题.json',selected)
-    manager.store.update(identity,precision_report=precision_report,estimated_minutes=estimate,analysis=final_analysis,requirements_feedback=finished.get('feedback',''))
+    manager.store.update(identity,precision_report=precision_report,estimated_minutes=estimate,analysis=final_analysis,
+        generated_count=len(selected),generation_notice=plan['notice'] if generation else None,requirements_feedback=finished.get('feedback',''))
     from .course_official import restore_official_paper,export_official_paper
     set_stage('官网组卷与下载','教学核验已完成，只补齐尚未完成的官网文档')
     files=restore_official_paper(selected,final_analysis,request,output) if manager.official_exporter is None else None
     if files is not None:reuse('已下载的官网文档')
     else:files=(manager.official_exporter or export_official_paper)(get_context(),selected,final_analysis,request,output,lambda message:set_stage('官网组卷与下载',message))
-    manager.store.update(identity,status='completed',stage='官网导出完成',message='已按教学目标核验原题及官方解析，并通过学科网官网导出；适配结论及用时请结合学生情况审阅',files=files,export_source='xkw_official')
+    message='已按教学目标核验原题及官方解析，并通过学科网官网导出；适配结论及用时请结合学生情况审阅'
+    if generation:message='已使用现有合适题目通过学科网官网组卷并导出。'+plan['notice']
+    manager.store.update(identity,status='completed',stage='官网导出完成',message=message,files=files,export_source='xkw_official',stop_requested=False)

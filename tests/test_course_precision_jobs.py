@@ -35,6 +35,36 @@ class PrecisionBank:
 
 
 class PrecisionJobsTests(unittest.TestCase):
+    def test_small_batch_can_finish_with_full_audit_before_remaining_routes(self):
+        class BatchBank(PrecisionBank):
+            def search_page(self,route,*args):
+                self.pages.append(route['objective_id'])
+                return {'questions':[{**QUESTION,'id':str(index),'url':f'https://zujuan.xkw.com/13q{index}.html',
+                    'body_html':f'<p>离线动量计算题 {index}</p>','text':f'离线动量计算题 {index}'} for index in range(10,18)],'next_url':None}
+        model=PrecisionModel();plan=copy.deepcopy(BLUEPRINT);plan['objectives'][0]['target_count']=4
+        other=copy.deepcopy(plan['objectives'][0]);other['id']='o2';other['methods'][0]['id']='m2';plan['objectives'].append(other)
+        model.blueprint=Mock(return_value=plan)
+        def assess(plan,questions,*args):
+            model.calls['assess'] += [q['id'] for q in questions]
+            return [{**FIT,'id':q['id'],'objective_id':'o1' if int(q['id'])%2==0 else 'o2',
+                'method_ids':['m1' if int(q['id'])%2==0 else 'm2'],'duplicate_key':'情境'+q['id']} for q in questions]
+        model.assess_questions=assess;bank=BatchBank();manager=self.manager(model=model,bank=bank)
+        result=manager.create({**REQUEST,'count':8,'minutes':40},False)
+        self.assertEqual(result['status'],'completed',result)
+        self.assertEqual(len(bank.pages),1)
+        self.assertEqual(len(model.calls['assess']),8)
+        self.assertEqual(model.calls['audit'],1)
+        self.assertEqual(len(result['precision_report']['selected_ids']),8)
+        self.assertTrue(result['precision_report']['paper_audit']['approved'])
+
+    def test_model_quota_arithmetic_is_fixed_without_human_resume_or_extra_model_calls(self):
+        model=PrecisionModel();value=copy.deepcopy(BLUEPRINT);value['objectives'][0]['target_count']=2
+        model.blueprint=Mock(return_value=value)
+        manager=self.manager(model=model);result=manager.create(REQUEST,background=False)
+        self.assertEqual(result['status'],'completed',result)
+        self.assertEqual(result['blueprint']['objectives'][0]['target_count'],1)
+        self.assertEqual(result['blueprint_allocation']['model_total'],2)
+        model.blueprint.assert_called_once()
     def setUp(self):self.temp=tempfile.TemporaryDirectory();self.root=Path(self.temp.name);self.resources=[]
     def tearDown(self):
         for m in self.resources:m.close()
@@ -49,6 +79,110 @@ class PrecisionJobsTests(unittest.TestCase):
         self.assertEqual(job['status'],'completed',job);self.assertEqual(job['precision_version'],1)
         self.assertEqual(self.model.calls['plan'],1);self.assertEqual(self.model.calls['assess'],['12']);self.assertEqual(self.model.calls['audit'],1)
         self.assertIn('blueprint',job);self.assertIn('precision_report',job)
+        self.assertEqual(job['material_context_version'],1)
+        self.assertFalse(job['material_review']['visual_model_used'])
+        self.assertIn('evidence_support',job['blueprint']['objectives'][0])
+
+    def reset_final_and_reviews(self,manager,identity):
+        root=manager.store.directory(identity)
+        for path in (root/'precision/stages/成品.json',root/'已核验原题.json',root/'选题估时.json'):path.unlink(missing_ok=True)
+        for name in ('原题核验.json','逐题适配.json','逐题核验草稿.json'):
+            path=root/'precision/stages'/name
+            if path.exists():
+                value=json.loads(path.read_text('utf-8'));value['data']={};path.write_text(json.dumps(value,ensure_ascii=False),'utf-8')
+        manager.store.update(identity,status='task_paused',files={},export_source=None)
+
+    def test_cached_unreviewed_candidates_are_strictly_checked_before_browser_or_new_search(self):
+        events=[];manager=self.manager();first=manager.create(REQUEST,False)
+        self.reset_final_and_reviews(manager,first['id'])
+        original=self.model.assess_questions
+        self.model.assess_questions=Mock(side_effect=lambda *args:(events.append('strict-review'),original(*args))[1])
+        self.bank.catalog=Mock(side_effect=AssertionError('cache review must not reread catalog'))
+        self.bank.search_page=Mock(side_effect=AssertionError('enough cached questions must not search'))
+        self.browser.side_effect=lambda:(events.append('open-for-export'),contextlib.nullcontext(object()))[1]
+        result=manager.resume(first['id'],False)
+        self.assertEqual(result['status'],'completed',result)
+        self.assertEqual(events,['strict-review','open-for-export'])
+        self.bank.search_page.assert_not_called();self.bank.catalog.assert_not_called()
+        self.assertEqual(result['precision_report']['selected_ids'],['12'])
+        self.assertTrue(result['precision_report']['paper_audit']['approved'])
+
+    def test_cached_question_rejected_by_same_quality_rules_is_replaced_through_official_search(self):
+        events=[];manager=self.manager();first=manager.create(REQUEST,False)
+        self.reset_final_and_reviews(manager,first['id'])
+        root=manager.store.directory(first['id'])
+        path=root/'precision/stages/检索页进度.json';value=json.loads(path.read_text('utf-8'));value['data']={};path.write_text(json.dumps(value),'utf-8')
+        def assess(plan,questions,*args):
+            events.extend('review-'+q['id'] for q in questions)
+            return [{'id':q['id'],'eligible':False,'reason':'需要课程未教方法，严格排除'} if q['id']=='12' else {**FIT,'id':q['id']} for q in questions]
+        self.model.assess_questions=assess
+        def search(*args):
+            events.append('official-search')
+            return {'questions':[{**QUESTION,'id':'13','url':'https://zujuan.xkw.com/13q13.html'}],'next_url':None}
+        self.bank.search_page=search
+        result=manager.resume(first['id'],False)
+        self.assertEqual(result['status'],'completed',result)
+        self.assertEqual(events[0],'review-12');self.assertIn('official-search',events)
+        self.assertEqual(result['precision_report']['selected_ids'],['13'])
+        self.assertTrue(result['precision_report']['paper_audit']['approved'])
+
+    def test_same_official_keyword_page_is_shared_without_repeating_search_or_snapshot(self):
+        from unittest.mock import patch
+        class CachedBank(PrecisionBank):
+            supports_bounded_search=True
+            def search_page(self,*args,**kwargs):
+                self.budget=self.new_question_limit
+                return {**super().search_page(*args,**kwargs),'unread':False}
+        bank=CachedBank();bank.snapshot=Mock(wraps=bank.snapshot)
+        routes=[{'id':'official-'+str(index),'objective_id':'o1','kind':'关键词','name':'动量定理','keyword':'动量定理',
+            'official_name':'动量定理','official_url':'https://zujuan.xkw.com/gzwl/zsd42421/'} for index in range(3)]
+        manager=self.manager(bank=bank)
+        with patch('awe.course_precision_jobs.plan_routes',return_value=routes):job=manager.create(REQUEST,False)
+        self.assertEqual(job['status'],'completed',job)
+        self.assertEqual(len(bank.pages),1);bank.snapshot.assert_called_once()
+        self.assertGreater(bank.budget,4)
+        cached=json.loads((manager.store.directory(job['id'])/'precision/stages/访问页缓存.json').read_text('utf-8'))['data']
+        self.assertEqual(len(cached),1)
+
+    def test_old_catalog_is_refreshed_without_repeating_analysis_or_question_reviews(self):
+        class RejectModel(PrecisionModel):
+            def assess_questions(self,plan,questions,*args):
+                self.calls['assess'] += [q['id'] for q in questions]
+                return [{'id':q['id'],'eligible':False,'reason':'离线替身不符合本课目标'} for q in questions]
+        model=RejectModel();manager=self.manager(model=model)
+        first=manager.create(REQUEST,False)
+        self.assertEqual(first['status'],'insufficient_questions',first)
+        root=manager.store.directory(first['id'])
+        path=root/'precision/官网目录.json';record=json.loads(path.read_text('utf-8'))
+        record['data']['version']=1
+        path.write_text(json.dumps(record,ensure_ascii=False),'utf-8')
+        preserved={name:(root/'precision/stages'/name).read_bytes() for name in ('候选原题.json','原题核验.json','逐题适配.json')}
+        self.bank.catalog=Mock(wraps=self.bank.catalog)
+        model.analyze=Mock(side_effect=AssertionError('目录升级不能重新分析课程'))
+        result=manager.resume(first['id'],False)
+        self.assertEqual(result['status'],'insufficient_questions',result)
+        self.bank.catalog.assert_called_once();model.analyze.assert_not_called()
+        self.assertEqual(model.calls['assess'],['12'])
+        for name,data in preserved.items():self.assertEqual((root/'precision/stages'/name).read_bytes(),data)
+        self.assertEqual(json.loads(path.read_text('utf-8'))['data']['version'],2)
+
+    def test_older_precision_job_keeps_its_original_duplicate_frame_reference_on_resume(self):
+        from awe.course_core import CourseRequest
+        material=copy.deepcopy(MATERIAL);material['frames']*=2
+        model=PrecisionModel();plan=copy.deepcopy(BLUEPRINT)
+        plan['objectives'][0]['evidence']=[{'source_id':'f2','quote':material['frames'][1]['text']}]
+        model.blueprint=Mock(return_value=plan)
+        manager=self.manager(model=model);manager.extractor=Mock(return_value=material)
+        job=manager.store.create(CourseRequest.from_dict(REQUEST))
+        manager.store.update(job['id'],precision_version=1,review_blueprint=True)
+        waiting=manager.resume(job['id'],False)
+        self.assertEqual(waiting['status'],'needs_blueprint',waiting)
+        self.assertNotIn('material_context_version',waiting)
+        self.assertEqual(waiting['blueprint']['objectives'][0]['evidence'][0]['source_id'],'f2')
+        completed=manager.approve_blueprint(job['id'],{'objectives':[{'id':'o1','target_count':1}]},waiting['blueprint_key'],False)
+        self.assertEqual(completed['status'],'completed',completed)
+        self.assertEqual(model.blueprint.call_count,1)
+        self.assertEqual(manager.extractor.call_count,1)
     def test_optional_goal_review_happens_before_any_browser_or_search(self):
         m=self.manager();job=m.create({**REQUEST,'review_blueprint':True},background=False)
         self.assertEqual(job['status'],'needs_blueprint',job);self.browser.assert_not_called();self.assertFalse(self.bank.pages)
@@ -56,6 +190,169 @@ class PrecisionJobsTests(unittest.TestCase):
         result=m.approve_blueprint(job['id'],{'objectives':[{'id':'o1','target_count':1,'focus':'强调方向判断','question_types':['单选题']}]},revision,background=False)
         self.assertEqual(result['status'],'completed',result);self.assertEqual(self.model.calls['plan'],1)
         self.assertEqual(result['blueprint']['objectives'][0]['focus'],'强调方向判断')
+
+    def test_plan_retry_receives_previous_draft_and_field_specific_feedback(self):
+        bad=copy.deepcopy(BLUEPRINT);bad['objectives'][0]['methods'][0]['name']='长'*121
+        model=PrecisionModel();model.blueprint=Mock(side_effect=[bad,copy.deepcopy(BLUEPRINT)])
+        manager=self.manager(model=model)
+        job=manager.create({**REQUEST,'review_blueprint':True},background=False)
+        self.assertEqual(job['status'],'needs_blueprint',job)
+        self.assertEqual(model.blueprint.call_count,2)
+        retry=model.blueprint.call_args_list[1].args[0]
+        self.assertEqual(retry['blueprint_draft'],bad)
+        self.assertIn('第1个目标的第1个方法名称为121字',retry['blueprint_feedback'])
+        self.browser.assert_not_called()
+
+    def test_failed_plan_draft_survives_resume_without_repeating_course_analysis(self):
+        bad=copy.deepcopy(BLUEPRINT);bad['objectives'][0]['methods'][0]['name']='长'*121
+        model=PrecisionModel();model.blueprint=Mock(return_value=bad)
+        manager=self.manager(model=model);manager.extractor=Mock(return_value=copy.deepcopy(MATERIAL))
+        failed=manager.create({**REQUEST,'review_blueprint':True},background=False)
+        self.assertEqual(failed['status'],'selection_invalid',failed)
+        self.assertIn('课程分析和方案草稿已保存',failed['message'])
+        saved=json.loads((manager.store.directory(failed['id'])/'precision'/'目标草稿.json').read_text('utf-8'))
+        self.assertEqual(saved['data']['value'],bad)
+        model.blueprint=Mock(return_value=copy.deepcopy(BLUEPRINT))
+        model.analyze=Mock(side_effect=AssertionError('修正方案不能重新分析课程'))
+        result=manager.resume(failed['id'],background=False)
+        self.assertEqual(result['status'],'needs_blueprint',result)
+        self.assertEqual(model.blueprint.call_count,1);model.analyze.assert_not_called()
+        self.assertEqual(manager.extractor.call_count,1)
+        self.assertEqual(model.blueprint.call_args.args[0]['blueprint_draft'],bad)
+        self.browser.assert_not_called()
+
+    def test_malformed_model_reply_does_not_discard_the_repairable_draft(self):
+        bad=copy.deepcopy(BLUEPRINT);bad['objectives'][0]['methods'][0]['name']='长'*121
+        model=PrecisionModel();model.blueprint=Mock(side_effect=[bad,NeedAction('selection_invalid','模型输出达到长度上限'),copy.deepcopy(BLUEPRINT)])
+        manager=self.manager(model=model)
+        job=manager.create({**REQUEST,'review_blueprint':True},background=False)
+        self.assertEqual(job['status'],'needs_blueprint',job)
+        self.assertEqual(model.blueprint.call_count,3)
+        self.assertEqual(model.blueprint.call_args.args[0]['blueprint_draft'],bad)
+        self.browser.assert_not_called()
+
+    def test_no_conflict_explanation_is_repaired_instead_of_reported_as_unmet_requirements(self):
+        ambiguous={**copy.deepcopy(BLUEPRINT),'conflict':'无冲突。已修正引用。'}
+        corrected={**copy.deepcopy(BLUEPRINT),'has_conflict':False,'conflict':''}
+        model=PrecisionModel();model.blueprint=Mock(side_effect=[ambiguous,corrected])
+        manager=self.manager(model=model)
+        job=manager.create({**REQUEST,'review_blueprint':True},background=False)
+        self.assertEqual(job['status'],'needs_blueprint',job)
+        self.assertIn('has_conflict',model.blueprint.call_args.args[0]['blueprint_feedback'])
+        self.browser.assert_not_called()
+
+    def test_explicit_real_conflict_still_blocks_planning(self):
+        model=PrecisionModel();model.blueprint=Mock(return_value={'has_conflict':True,'conflict':'要求包含视频未教内容'})
+        manager=self.manager(model=model)
+        job=manager.create({**REQUEST,'review_blueprint':True},background=False)
+        self.assertEqual(job['status'],'requirements_unmet',job)
+        self.assertFalse(job.get('blueprint'));self.browser.assert_not_called()
+
+    def two_question_manager(self,reject_second=False):
+        class TwoQuestionBank(PrecisionBank):
+            def search_page(self,*args,**kwargs):
+                return {'questions':[{**QUESTION,'id':key,'url':f'https://zujuan.xkw.com/13q{key}.html','body_html':f'<p>离线测试不同情境{key}</p>'} for key in ('12','13')],'next_url':None}
+        model=PrecisionModel()
+        def plan(*args):
+            value=copy.deepcopy(BLUEPRINT);value['objectives'][0]['target_count']=2;return value
+        model.blueprint=Mock(side_effect=plan)
+        calls=[]
+        def assess(plan,questions,*args):
+            from awe.course_precision import answer_catalog
+            calls.append({'ids':[q['id'] for q in questions],'plan':copy.deepcopy(plan)})
+            result=[]
+            for q in questions:
+                fit={**FIT,'id':q['id'],'duplicate_key':'不同思路'+q['id']}
+                if q['id']=='13' and (len(calls)==1 or reject_second):fit['answer_evidence']='模型自行改写，原文不存在'
+                elif q['id']=='13':
+                    fit.pop('answer_evidence');fit['answer_evidence_ids']=[answer_catalog(q)[0]['id']]
+                result.append(fit)
+            return result
+        model.assess_questions=Mock(side_effect=assess)
+        manager=self.manager(model=model,bank=TwoQuestionBank());manager.extractor=Mock(return_value=copy.deepcopy(MATERIAL))
+        return manager,model,calls
+
+    def test_answer_citation_retry_keeps_valid_verdict_and_passes_error_and_draft(self):
+        manager,model,calls=self.two_question_manager()
+        job=manager.create({**REQUEST,'count':2,'minutes':10},background=False)
+        self.assertEqual(job['status'],'completed',job)
+        self.assertEqual([item['ids'] for item in calls],[['12','13'],['13']])
+        self.assertIn('题号13',calls[1]['plan']['review_feedback']['13'])
+        self.assertEqual(calls[1]['plan']['review_drafts']['13']['answer_evidence'],'模型自行改写，原文不存在')
+        self.assertNotIn('12',calls[1]['plan']['review_feedback'])
+
+    def test_failed_answer_review_resumes_without_rereading_valid_questions(self):
+        manager,model,calls=self.two_question_manager(reject_second=True)
+        failed=manager.create({**REQUEST,'count':2,'minutes':10},background=False)
+        self.assertEqual(failed['status'],'selection_invalid',failed)
+        self.assertEqual(failed['precision_progress']['reviewed'],1)
+        self.bank.materialize=Mock(side_effect=AssertionError('已缓存官方解析不能重新读取'))
+        model.analyze=Mock(side_effect=AssertionError('已有课程分析不能重新生成'))
+        from awe.course_precision import answer_catalog
+        def corrected(plan,questions,*args):
+            calls.append({'ids':[q['id'] for q in questions],'plan':plan})
+            return [{**{key:value for key,value in FIT.items() if key!='answer_evidence'},'id':q['id'],
+                'duplicate_key':'不同思路'+q['id'],'answer_evidence_ids':[answer_catalog(q)[0]['id']]} for q in questions]
+        model.assess_questions=Mock(side_effect=corrected)
+        result=manager.resume(failed['id'],background=False)
+        self.assertEqual(result['status'],'completed',result)
+        self.assertEqual(calls[-1]['ids'],['13']);self.bank.materialize.assert_not_called();model.analyze.assert_not_called()
+        self.assertEqual(manager.extractor.call_count,1)
+
+    def test_later_search_round_can_expand_a_full_pool_without_relaxing_goal_quotas(self):
+        model=PrecisionModel()
+        def plan(*args):
+            value=copy.deepcopy(BLUEPRINT)
+            for number in (2,3,4):
+                goal=copy.deepcopy(value['objectives'][0]);goal['id']='o'+str(number)
+                goal['methods'][0]['id']='m'+str(number);value['objectives'].append(goal)
+            for goal in value['objectives']:goal['search_terms']=['动量定理 检索'+str(i) for i in range(4)]
+            return value
+        model.blueprint=plan
+        class ExpandingBank(PrecisionBank):
+            def __init__(self):super().__init__();self.next_id=1000
+            def catalog(self,analysis):return {'entries':[{'name':'动量定理','kind':'知识点','url':f'https://zujuan.xkw.com/gzwl/zsd{key}/'} for key in (42421,42422,42423)],'warnings':[]}
+            def search_page(self,route,difficulty,number=1,url=None):
+                self.pages.append(number);questions=[]
+                for _ in range(4):
+                    self.next_id+=1;key=str(self.next_id)
+                    questions.append({**QUESTION,'id':key,'url':f'https://zujuan.xkw.com/13q{key}.html',
+                        'body_html':f'<p>离线不同题目{key}</p>','text':'适配' if number>1 else '超范围','knowledge':route['objective_id']})
+                return {'questions':questions,'next_url':'https://zujuan.xkw.com/gzwl/zsd42421/d2p2/'}
+        def assess(blueprint,questions,*args):
+            return [{**FIT,'id':q['id'],'objective_id':q['knowledge'],'method_ids':['m'+q['knowledge'][1:]],'duplicate_key':'独立思路'+q['id']}
+                if q['text']=='适配' else {'id':q['id'],'eligible':False,'reason':'离线材料明确超出教学范围'} for q in questions]
+        model.assess_questions=assess
+        def assemble(blueprint,questions,fits,*args):
+            ids=[next(q['id'] for q in questions if fits[q['id']]['objective_id']==goal['id']) for goal in blueprint['objectives']]
+            return {'selected_ids':ids,'requirements_satisfied':True,'requirements_feedback':'四个目标各一题，均来自补搜所得的适配候选'}
+        model.assemble=assemble
+        bank=ExpandingBank();manager=self.manager(model=model,bank=bank)
+        result=manager.create({**REQUEST,'count':4,'minutes':20},background=False)
+        self.assertEqual(result['status'],'completed',result)
+        self.assertIn(2,bank.pages)
+        self.assertGreater(result['precision_progress']['candidates'],60)
+        self.assertLessEqual(result['precision_progress']['candidates'],240)
+        self.assertEqual({item['objective_id'] for item in result['precision_report']['question_checks']},{'o1','o2','o3','o4'})
+
+    def test_deficit_search_inspects_more_than_the_first_four_results_on_later_pages(self):
+        class LaterResultBank(PrecisionBank):
+            def search_page(self,route,difficulty,number=1,url=None):
+                questions=[]
+                for index in range(1,13):
+                    key=str(number*100+index)
+                    questions.append({**QUESTION,'id':key,'url':f'https://zujuan.xkw.com/13q{key}.html',
+                        'body_html':f'<p>离线不同题目{key}</p>','text':'适配' if index==7 else '超范围'})
+                return {'questions':questions,'next_url':'https://zujuan.xkw.com/gzwl/zsd42421/d2p2/'}
+        model=PrecisionModel()
+        def assess(blueprint,questions,*args):
+            return [{**FIT,'id':q['id'],'duplicate_key':'独立思路'+q['id']} if q['text']=='适配'
+                else {'id':q['id'],'eligible':False,'reason':'离线材料明确超范围'} for q in questions]
+        model.assess_questions=assess
+        manager=self.manager(model=model,bank=LaterResultBank())
+        result=manager.create(REQUEST,background=False)
+        self.assertEqual(result['status'],'completed',result)
+        self.assertEqual(result['precision_report']['selected_ids'],['207'])
     def test_failed_download_reuses_teaching_checks_without_model_or_search(self):
         exporter=Mock(side_effect=[NeedAction('official_export_failed','离线下载中断'),{}])
         m=self.manager(exporter=exporter);job=m.create(REQUEST,background=False)
@@ -94,6 +391,24 @@ class PrecisionJobsTests(unittest.TestCase):
         model=PrecisionModel();model.audit_paper=lambda *a:{'approved':False,'feedback':'存在未解决的重复训练','duplicate_ids':[],'out_of_scope_ids':[]}
         exporter=Mock();m=self.manager(model=model,exporter=exporter);job=m.create(REQUEST,background=False)
         self.assertIn(job['status'],('insufficient_questions','selection_invalid'));exporter.assert_not_called()
+
+    def test_regular_assembly_repairs_unknown_audit_ids_before_export(self):
+        model=PrecisionModel()
+        invalid={'approved':True,'feedback':'离线格式错误','duplicate_ids':['99999999'],'out_of_scope_ids':[]}
+        valid={'approved':True,'feedback':'离线整卷复核通过','duplicate_ids':[],'out_of_scope_ids':[]}
+        model.audit_paper=Mock(side_effect=[invalid,valid])
+        m=self.manager(model=model);job=m.create(REQUEST,background=False)
+        self.assertEqual(job['status'],'completed',job);self.assertEqual(model.audit_paper.call_count,2)
+        self.assertEqual(model.audit_paper.call_args.args[0]['paper_audit_allowed_ids'],['12'])
+        self.assertEqual(model.audit_paper.call_args.args[0]['paper_audit_draft'],invalid)
+
+    def test_regular_assembly_honors_numeric_rejected_id_and_blocks_export(self):
+        model=PrecisionModel()
+        model.audit_paper=Mock(return_value={'approved':False,'feedback':'该题需要未教方法',
+            'duplicate_ids':[],'out_of_scope_ids':[12]})
+        exporter=Mock();m=self.manager(model=model,exporter=exporter);job=m.create(REQUEST,background=False)
+        self.assertEqual(job['status'],'insufficient_questions',job)
+        exporter.assert_not_called();self.assertEqual(model.audit_paper.call_count,1)
 
     def test_review_rejects_stale_revision_and_fake_method_edit(self):
         m=self.manager();job=m.create({**REQUEST,'review_blueprint':True},background=False)

@@ -96,7 +96,8 @@ class ReferenceTests(unittest.TestCase):
         self.assertEqual(result['status'],'ready')
     def test_request_validates_references_and_preserves_legacy_key(self):
         from awe.course_core import request_dict
-        old=CourseRequest.from_dict(REQUEST);expected=asdict(old);expected.pop('reference_ids')
+        old=CourseRequest.from_dict(REQUEST)
+        expected={key:getattr(old,key) for key in ('url','difficulty','count','minutes','requirements')}
         self.assertEqual(request_dict(old),expected)
         identity='a'*32
         self.assertEqual(CourseRequest.from_dict({**REQUEST,'reference_ids':[identity]}).reference_ids,[identity])

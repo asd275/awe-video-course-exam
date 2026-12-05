@@ -201,7 +201,7 @@ def main(argv=None):
     s.add_argument("--port", type=int, default=8765)
     s.set_defaults(func=cmd_serve)
 
-    s = sub.add_parser("web", help="启动本地控制台（登录/依赖/产物）")
+    s = sub.add_parser("web", help="启动视频自动组卷网页")
     s.add_argument("--port", type=int, default=None)
     s.add_argument("--host", default="127.0.0.1")
     s.set_defaults(func=cmd_web)

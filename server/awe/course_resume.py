@@ -13,7 +13,8 @@ def fingerprint(value):
 def seal_question(question):
     from bs4 import BeautifulSoup
     keys=('id','url','difficulty','coefficient','type','source','body_html','answer_html','text','image_text',
-          'knowledge','media','answer_verified','selection_reason','answer_text','retrieval_origins','teaching_fit')
+          'knowledge','media','answer_verified','selection_reason','answer_text','retrieval_origins','teaching_fit','answer_image_checks',
+          'body_reading','body_image_readings','source_format_version')
     value={key:question[key] for key in keys if key in question}
     if not str(value.get('id','')).isdigit() or not value.get('body_html') or not value.get('answer_html'):
         raise ValueError('候选记录不完整，不能保存恢复记录')
@@ -30,6 +31,9 @@ def seal_question(question):
         path=Path(raw)
         if not path.is_file():raise ValueError('候选图片缓存缺失')
         hashes[key]=hashlib.sha256(path.read_bytes()).hexdigest()
+    checks=value.get('answer_image_checks',{})
+    if not isinstance(checks,dict) or any(not isinstance(check,dict) or check.get('SHA256')!=hashes.get(key) for key,check in checks.items()):
+        raise ValueError('答案原图核验记录与当前文件不符，必须重新读取后核验')
     value['media_sha256']=hashes
     return value
 

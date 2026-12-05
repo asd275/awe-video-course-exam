@@ -1,9 +1,11 @@
 """自动组卷共用的数据校验和持久化状态。"""
 from __future__ import annotations
 import json
+import math
 import os
 import re
 import threading
+import time
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
@@ -72,6 +74,12 @@ class CourseRequest:
     minutes:int=40
     requirements:str=''
     reference_ids:list[str]=field(default_factory=list)
+    reference_purposes:dict[str,str]=field(default_factory=dict)
+    question_types:list[str]=field(default_factory=list)
+    scope_topics:list[str]=field(default_factory=list)
+    excluded_topics:list[str]=field(default_factory=list)
+    time_limit:bool=True
+    student_level:str='standard'
 
     @classmethod
     def from_dict(cls,value):
@@ -84,18 +92,36 @@ class CourseRequest:
         references=value.get('reference_ids',[])
         if not isinstance(references,list) or len(references)>5 or any(not isinstance(x,str) or not re.fullmatch('[0-9a-f]{32}',x) for x in references) or len(set(references))!=len(references):
             raise ValueError('参考资料最多5份，编号须有效且不能重复')
+        purposes=value.get('reference_purposes',{})
+        if not isinstance(purposes,dict) or set(purposes)-set(references) or any(x not in ('teaching','requirements','sample') for x in purposes.values()):
+            raise ValueError('请为已选资料设置有效用途')
+        def texts(key,maximum):
+            items=value.get(key,[])
+            if not isinstance(items,list) or len(items)>maximum or any(not isinstance(x,str) or not 1<=len(x.strip())<=80 for x in items):
+                raise ValueError({'question_types':'题型','scope_topics':'课程范围','excluded_topics':'排除知识'}[key]+'选项无效，请重新选择')
+            return list(dict.fromkeys(x.strip() for x in items))
+        types=texts('question_types',10);topics=texts('scope_topics',60);excluded=texts('excluded_topics',60)
+        limited=value.get('time_limit',True)
+        if not isinstance(limited,bool):raise ValueError('时长限制必须为布尔值')
+        level=value.get('student_level','standard')
+        if level not in ('foundation','standard','advanced'):raise ValueError('学生基础选项无效')
         def number(key,default,maximum):
             n=value.get(key,default)
             if isinstance(n,bool) or not isinstance(n,int) or not 1<=n<=maximum:
-                raise ValueError(f'{key}必须为1到{maximum}之间的整数')
+                raise ValueError(f"{'题数' if key=='count' else '最长用时'}必须为1到{maximum}之间的整数")
             return n
-        return cls(shared_url(value.get('url','')),difficulty,number('count',15,60),number('minutes',40,180),requirements,list(references))
+        return cls(shared_url(value.get('url','')),difficulty,number('count',15,60),number('minutes',40,180),requirements,list(references),dict(purposes),types,topics,excluded,limited,level)
 
 
 def request_dict(request):
     """未上传资料时保持旧作业缓存键一致。"""
     value=asdict(request)
     if not value['reference_ids']:value.pop('reference_ids')
+    # Preserve cache keys for jobs created before the guided workflow.
+    for key in ('reference_purposes','question_types','scope_topics','excluded_topics'):
+        if not value[key]:value.pop(key)
+    if value['time_limit']:value.pop('time_limit')
+    if value['student_level']=='standard':value.pop('student_level')
     return value
 
 def validate_selection(ids,candidates,count,difficulty):
@@ -133,7 +159,7 @@ def atomic_json(path,value):
 class JobStore:
     def __init__(self,root):
         self.root=Path(root);self.root.mkdir(parents=True,exist_ok=True)
-        self.lock=threading.RLock();self.active=set()
+        self.lock=threading.RLock();self.active=set();self.processing_runs={}
 
     def directory(self,identity):
         if not re.fullmatch(r'[0-9a-f]{12}',identity):raise ValueError('作业编号无效')
@@ -142,7 +168,8 @@ class JobStore:
     def create(self,request):
         identity=uuid.uuid4().hex[:12]
         value={'id':identity,'request':asdict(request),'status':'created','stage':'等待运行',
-               'message':'','files':{},'updated_at':datetime.now(timezone.utc).isoformat()}
+               'message':'','files':{},'processing_seconds':0.0,'processing_time_complete':True,
+               'updated_at':datetime.now(timezone.utc).isoformat()}
         atomic_json(self.directory(identity)/'job.json',value)
         return value
 
@@ -153,11 +180,30 @@ class JobStore:
             running_elsewhere=owner!=os.getpid() and process_alive(owner)
             if value['status'] in ('queued','running') and identity not in self.active and not running_elsewhere:
                 value['status']='interrupted';value['message']='上次运行已中断，可以继续'
+                if 'processing_seconds' in value:value['processing_time_complete']=False
             return value
+
+    def begin_processing(self,identity):
+        """单调时钟只统计worker实际执行的区间；每次状态保存均落盘累计值。"""
+        with self.lock:
+            if identity in self.processing_runs:return self.get(identity)
+            value=self.get(identity);elapsed=value.get('processing_seconds')
+            recorded=type(elapsed) in (int,float) and math.isfinite(elapsed) and elapsed>=0
+            self.processing_runs[identity]=(time.monotonic(),elapsed if recorded else 0.0)
+            return self.update(identity,status='running',completed_at=None,
+                processing_time_complete=recorded and value.get('processing_time_complete') is True)
 
     def update(self,identity,**changes):
         with self.lock:
             value=self.get(identity);value.update(changes)
+            timer=self.processing_runs.get(identity)
+            if timer:
+                started,previous=timer
+                value['processing_seconds']=previous+max(0,time.monotonic()-started)
+                if 'status' in changes and changes['status'] not in ('queued','running'):
+                    self.processing_runs.pop(identity,None)
+            if changes.get('status')=='completed':
+                value['completed_at']=datetime.now(timezone.utc).isoformat()
             if changes.get('status') in ('queued','running'):
                 self.active.add(identity);value['owner_pid']=os.getpid()
             elif 'status' in changes:self.active.discard(identity)

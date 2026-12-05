@@ -102,31 +102,22 @@ def extract_course(url,directory,progress=lambda message:None):
         transcript=client.fetch_subtitle_text(track['url'])
     data=client.get('/x/player/playurl',{'bvid':info['bvid'],'cid':info['cid'],'fnval':16,'qn':32},wbi=False)
     if data.get('code',0)!=0:
-        raise NeedAction('needs_bili_login','B站没有返回可播放视频，请检查视频权限或在控制台登录B站后继续')
+        raise NeedAction('needs_bili_login','B站没有返回可播放视频，请检查视频权限或展开本页“B站登录”扫码后继续')
     dash=(data.get('data') or {}).get('dash') or {}
     audio=dash.get('audio') or [];videos=dash.get('video') or []
     if not videos:
         raise NeedAction('needs_bili_login','没有取得可用的视频画面，未保存完整素材；请检查视频权限后继续')
     if not transcript:
-        if not audio:raise NeedAction('needs_bili_login','视频没有可用字幕或音频，请在控制台登录B站后继续')
+        if not audio:raise NeedAction('needs_bili_login','视频没有可用字幕或音频，请展开本页“B站登录”扫码后继续')
         progress('正在下载音频')
         download_track(client,min(audio,key=lambda x:x.get('bandwidth',0)),root/'audio.m4a')
         try:
             import numpy as np
-            from faster_whisper import WhisperModel
         except ImportError:raise NeedAction('needs_dependencies','缺少转写组件，请安装 awe[course]') from None
-        progress('正在本地转写音频，首次运行可能需要下载模型')
-        cache=Path.home()/'.cache/huggingface/hub/models--Systran--faster-whisper-base/snapshots'
-        existing=next((str(p) for p in cache.glob('*') if (p/'model.bin').is_file()),'base')
-        model=WhisperModel(existing,device='cpu',compute_type='int8',cpu_threads=4,download_root=str(config.HOME/'models'))
+        from .course_speech import load_speech_model,transcribe_audio
+        model=load_speech_model(progress)
         decoded=subprocess.run(['ffmpeg','-v','error','-i',str(root/'audio.m4a'),'-ar','16000','-ac','1','-f','f32le','pipe:1'],capture_output=True,check=True).stdout
-        segments,_=model.transcribe(np.frombuffer(decoded,dtype=np.float32),language='zh',beam_size=3,vad_filter=True,condition_on_previous_text=False)
-        rows=[];last=0
-        for segment in segments:
-            rows.append(f'[{int(segment.start)//60:02}:{int(segment.start)%60:02}] {segment.text.strip()}')
-            if segment.start-last>120:
-                progress(f"音频转写到{int(segment.start)//60}分钟，共{int(info['duration'])//60}分钟");last=segment.start
-        transcript='\n'.join(rows)
+        transcript=transcribe_audio(model,np.frombuffer(decoded,dtype=np.float32),info['duration'],progress)
     if len(transcript.strip())<100:raise RuntimeError('未取得足够课程文字，不能按标题猜测课程范围')
     (root/'transcript.txt').write_text(transcript,'utf-8')
     frames=[]
@@ -146,8 +137,8 @@ def extract_course(url,directory,progress=lambda message:None):
         except ImportError:raise NeedAction('needs_dependencies','缺少课件识别组件，请安装 awe[course]') from None
     # 长课程按均匀分段取材料，避免只分析开头。
     if not frames:raise RuntimeError('没有识别到课程画面，未保存完整素材缓存')
-    if len(transcript)>50000:
-        transcript='\n'.join(transcript[int(i*(len(transcript)-6000)/7):int(i*(len(transcript)-6000)/7)+6000] for i in range(8))
+    # Preserve the original transcript and timestamps. Model-input limits and
+    # whole-course sampling belong to course_material_context, not the cache.
     value={'video':info,'transcript':transcript,'frames':frames,
            'warning':'自动转写与画面识别可能有误，公式和题目以原始来源为准'}
     atomic_json(saved,value);atomic_json(directory/'课程素材.json',value)

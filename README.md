@@ -29,7 +29,7 @@
 
 本仓库基于 [wohongshi/jszz](https://github.com/wohongshi/jszz) 的 MIT 许可源码扩展，保留原有许可证和作者说明。当前私有版本包含参考资料上传、补充要求、教学目标驱动的精准筛题、逐题及整卷核验、阶段恢复，以及学科网官网原生文档导出。运行资料和账号配置不包含在仓库中。
 
-已增加“B站单集视频 → 课程分析 → 组卷网真实原题 → 学生卷和官方解析教师版”的可恢复流程，支持难度、题量和用时设置。网页入口为 `/course`，首次需要在本地配置DeepSeek模型密钥，并在本工具专用浏览器登录题库。安装、使用和验收边界见[视频自动组卷说明](docs/视频自动组卷.md)。
+已增加“B站单集视频 → 课程分析 → 组卷网真实原题 → 学生卷和官方解析教师版”的可恢复流程，支持难度、题量和用时设置。首页和 `/course` 都进入组卷页；首次在本地配置模型，并通过[组卷助手](docs/组卷助手安装.md)连接已登录题库的普通Chrome。安装、使用和验收边界见[视频自动组卷说明](docs/视频自动组卷.md)；[原15题无人干预验收](docs/无人干预验收.md)尚未通过，不将局部修复和界面回归视作完整验收。
 
 ## 它解决什么问题
 
@@ -41,13 +41,13 @@
 
 ## 长什么样
 
-视频组卷页面采用统一哑光的柔和浮雕界面，支持键盘焦点提示、状态标记和减少动态效果。
+网页只保留视频自动组卷这一入口，采用 `DESIGN.md` 的奶油色背景、白色卡片与炭黑按钮；登录、课程分析、组卷和下载都在同一页完成。
 
-<img src="docs/shots/course-soft-ui.png" alt="视频课程智能组卷：柔和浮雕界面" width="100%">
+<img src="docs/shots/video-course.png" alt="视频课程智能组卷：唯一网页入口" width="100%">
 
-| WebUI 控制台（B站/学科网扫码登录） | 九科课件封面（真实渲染） |
-|---|---|
-| <img src="docs/shots/webui.png" width="420"> | <img src="docs/shots/subjects-covers.png" width="420"> |
+九科课件封面（真实渲染）：
+
+<img src="docs/shots/subjects-covers.png" width="840">
 
 | 学案（A4，页眉/填空/红条提醒） | 试卷（A4，2×2 选项） |
 |---|---|
@@ -105,7 +105,7 @@ flowchart LR
     B --> D["zxxk.py + waf.py<br>搜索 / 预览 / 还原 docx"]
     B --> E["mdparse → docx_render / pptx_render<br>学案 / 试卷 / 练习 / 成绩分析 / 课件"]
     B --> F["ocr.py + grades.py + writingcraft.py<br>公式回填 / 成绩分析 / 写作体检"]
-    B --> G["webui.py<br>本地控制台 :8770"]
+    B --> G["webui.py<br>视频自动组卷 :8770"]
     E --> H["A4 docx + 16:9 PPTX"]
     I["webimg.py<br>网络找图 + 浏览器兜底"] --> E
 ```
@@ -160,17 +160,16 @@ pip install yt-dlp && sudo apt install ffmpeg   # 可选：下载 B 站音视频
 awe serve --http --port 8765     # streamable-http 端点 http://127.0.0.1:8765/mcp
 ```
 
-## 打开控制台（登录 / 依赖 / 产物）
+## 打开视频自动组卷
 
 ```bash
 awe web            # http://127.0.0.1:8770/
 ```
 
-- **B站扫码登录**：点「获取二维码」→ B 站 App 扫一扫 → 自动写入 cookie（也可手动粘贴）
-- **学科网扫码登录**：点「获取二维码」→ 微信扫码 → 手机上点「同意学科网登录」→ 自动落 cookie
-  （逆向 sso.zxxk.com 的扫码流程：WebSocket 状态通道 + dologin；也可手动粘贴）
-- 学科网 cookie：解锁原文件下载与组卷网搜题；不填也能搜索、能读预览页
-- 依赖自检：`yt-dlp` / `ffmpeg` / `node`；一键复制 MCP 配置
+- 首页直接进入视频自动组卷，`/course` 作为同一页面的兼容地址。
+- **B站登录（按需）**：点击“B站登录（按需）”，获取二维码，用B站 App 扫码并确认，登录信息自动保存在本机。
+- **题库连接**：在普通Chrome登录组卷网，并安装、连接本项目的组卷助手。官网验证在原题库页面手动完成，保持页面打开；详见[助手安装说明](docs/组卷助手安装.md)。
+- 配置模型、上传材料、确认课程范围和试卷要求、找题及官网下载均在本页完成。见[完整使用说明](docs/视频自动组卷.md)。
 
 ## 三分钟跑通
 
@@ -310,6 +309,7 @@ yt-dlp 的 Douyin extractor 顽固报 "Fresh cookies needed" 作兜底；cookie 
 ./tests/selftest.py          # 离线渲染自检（docx/pptx 断言 + 栏目/图片/OCR/成绩/写作工艺回归）
 ./tests/test_mcp.py          # MCP stdio 端到端（36 工具注册 + 生成链路）
 ./tests/test_zxxk_preview.py # 学科网预览接口（需网络）
+python -m unittest discover -s tests -p 'test_course*.py' # 视频组卷离线及本地浏览器回归（需安装course依赖和Chrome）
 ```
 
 ## 已知限制

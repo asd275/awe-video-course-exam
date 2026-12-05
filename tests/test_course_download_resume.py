@@ -26,6 +26,7 @@ class DownloadResumeTests(unittest.TestCase):
         class FakePaper:
             def __init__(self,*args):self.page=Mock()
             def prepare(self,*args):test.calls.append('prepare');return ['12']
+            def set_title(self,title):test.calls.append('title')
             def download(self,questions,request,title,teacher,path,**kwargs):
                 test.calls.append('teacher' if teacher else 'student')
                 if teacher and test.fail_teacher:
@@ -110,6 +111,7 @@ class DownloadResumeTests(unittest.TestCase):
         self.assertEqual(self.calls.count('student'),2);self.assertEqual(self.calls.count('teacher'),2)
     def test_matching_draft_visits_only_group_center(self):
         context=Mock();page=context.new_page.return_value
+        page.url='about:blank'
         page.evaluate.return_value=['12']
         paper=official.OfficialPaper(context,lambda text:None)
         with patch.object(paper,'wait_ready'):

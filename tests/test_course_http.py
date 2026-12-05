@@ -33,7 +33,93 @@ class HttpTests(unittest.TestCase):
     def test_page_contains_real_controls(self):
         r=requests.get(self.url+'/course',timeout=5)
         self.assertEqual(r.status_code,200)
-        self.assertIn('开始组卷',r.text);self.assertIn('password',r.text)
+        self.assertIn('分析课程',r.text);self.assertIn('password',r.text)
+        self.assertIn('确认方案，开始找题',r.text)
+        for path in ('/','/index.html'):
+            home=requests.get(self.url+path,timeout=5)
+            self.assertEqual(home.status_code,200)
+            self.assertEqual(home.text,r.text)
+        self.assertNotIn('备课控制台',r.text)
+        self.assertNotIn('mcpcfg',r.text)
+
+    def test_page_is_not_cached_and_api_identifies_matching_ui_version(self):
+        import re
+        from awe.course_web import UI_VERSION
+        page=requests.get(self.url+'/course',timeout=5)
+        self.assertEqual(page.headers.get('Cache-Control'),'no-store')
+        self.assertEqual(re.search(r'name="awe-ui-version" content="([0-9a-f]+)"',page.text).group(1),UI_VERSION)
+        api=requests.get(self.url+'/api/course/jobs',timeout=5)
+        self.assertEqual(api.headers.get('X-Awe-UI-Version'),UI_VERSION)
+        self.assertNotIn('__AWE_UI_VERSION__',page.text)
+
+    def test_assistant_pairing_is_same_origin_and_transport_requires_separate_token(self):
+        from awe import course_assistant as assistant
+        broker=assistant.Broker()
+        with patch.object(assistant,'_broker',broker):
+            denied=requests.post(self.url+'/api/course/assistant/pair',json={},headers={'Origin':'https://unrelated.invalid'},timeout=5)
+            self.assertEqual(denied.status_code,403)
+            pair=requests.post(self.url+'/api/course/assistant/pair',json={},timeout=5)
+            self.assertEqual(pair.status_code,200);token=pair.json()['token']
+            public=requests.get(self.url+'/api/course/assistant',timeout=5)
+            self.assertNotIn(token,public.text)
+            denied=requests.post(self.url+'/api/course/assistant/transport',json={'client':'fixture'},timeout=5)
+            self.assertEqual(denied.status_code,403)
+            headers={'Authorization':'Bearer '+token,'Origin':'chrome-extension://'+assistant.extension_id()}
+            with patch.object(broker,'poll',return_value={'command':None}) as poll:
+                accepted=requests.post(self.url+'/api/course/assistant/transport',json={'client':'fixture'},headers=headers,timeout=5)
+                self.assertEqual(accepted.status_code,200);poll.assert_called_once()
+                headers['Origin']='https://unrelated.invalid'
+                denied=requests.post(self.url+'/api/course/assistant/transport',json={'client':'fixture'},headers=headers,timeout=5)
+                self.assertEqual(denied.status_code,403)
+
+    def test_chrome_connection_status_is_private_and_mode_changes_remain_same_origin(self):
+        from awe.course_core import atomic_json
+        from awe.course_chrome import private_root
+        import os
+        atomic_json(private_root()/'chrome-session.json',{'status':'ready','pid':os.getpid(),'endpoint':'ws://localhost/private-bridge-secret'})
+        value=requests.get(self.url+'/api/course/browser',timeout=5)
+        self.assertEqual(value.status_code,200);self.assertNotIn('private-bridge-secret',value.text)
+        denied=requests.post(self.url+'/api/course/browser',headers={'Origin':'https://unrelated.example'},json={'mode':'extension'},timeout=5)
+        self.assertEqual(denied.status_code,403)
+        bad=requests.post(self.url+'/api/course/browser',json={'mode':'arbitrary-command'},timeout=5)
+        self.assertEqual(bad.status_code,400)
+        (private_root()/'chrome-session.json').unlink()
+
+    def test_retired_console_endpoints_cannot_modify_settings_or_credentials(self):
+        with patch('awe.config.write_cookie') as cookie,patch('awe.config.save') as save,patch('awe.qrlogin.start') as qr:
+            self.assertEqual(requests.get(self.url+'/api/status',timeout=5).status_code,404)
+            for path in ('/api/cookie','/api/config','/api/test','/api/qr/start','/api/qr/poll'):
+                with self.subTest(path=path):
+                    response=requests.post(self.url+path,json={},timeout=5)
+                    self.assertEqual(response.status_code,404)
+            cookie.assert_not_called();save.assert_not_called();qr.assert_not_called()
+
+    def test_course_bilibili_qr_saves_credentials_only_on_server(self):
+        key='a'*32;secret='SESSDATA=offline-secret; bili_jct=offline-only'
+        with patch.object(config,'COOKIE_DIR',self.root/'bili-test-cookies'):
+            with patch('awe.qrlogin.start',return_value={'ok':True,'key':key,'qr':'data:image/png;base64,offline','expires_in':180,
+                'cookie':secret,'url':'https://example.invalid/private'}):
+                response=requests.post(self.url+'/api/course/bilibili/qr/start',json={},timeout=5)
+            self.assertEqual(response.status_code,200)
+            self.assertEqual(set(response.json()),{'ok','key','qr','expires_in'})
+            with patch('awe.qrlogin.poll',return_value={'ok':True,'state':'ok','cookie':secret,'has_sessdata':True}):
+                response=requests.post(self.url+'/api/course/bilibili/qr/poll',json={'key':key},timeout=5)
+            self.assertEqual(response.status_code,200);self.assertEqual(response.json()['state'],'ok')
+            self.assertNotIn('SESSDATA',response.text);self.assertNotIn('offline-secret',response.text)
+            self.assertEqual(config.read_cookie('bilibili'),secret)
+            state=requests.get(self.url+'/api/course/bilibili',timeout=5)
+            self.assertEqual(state.json(),{'has_cookie':True});self.assertNotIn('SESSDATA',state.text)
+
+    def test_course_bilibili_login_checks_origin_key_and_complete_credentials(self):
+        with patch('awe.qrlogin.start') as start:
+            response=requests.post(self.url+'/api/course/bilibili/qr/start',json={},headers={'Origin':'https://example.com'},timeout=5)
+            self.assertEqual(response.status_code,403);start.assert_not_called()
+        with patch('awe.qrlogin.poll') as poll:
+            response=requests.post(self.url+'/api/course/bilibili/qr/poll',json={'key':'bad'},timeout=5)
+            self.assertEqual(response.status_code,400);poll.assert_not_called()
+        with patch('awe.qrlogin.poll',return_value={'ok':True,'state':'ok','cookie':'incomplete','has_sessdata':False}),patch('awe.config.write_cookie') as save:
+            response=requests.post(self.url+'/api/course/bilibili/qr/poll',json={'key':'a'*32},timeout=5)
+            self.assertEqual(response.status_code,409);save.assert_not_called()
     def test_settings_never_return_secret(self):
         r=requests.post(self.url+'/api/course/settings',json={'api_key':'仅用于接口检查','model':'deepseek-flash'},timeout=5)
         self.assertEqual(r.status_code,200);self.assertTrue(r.json()['has_key'])
