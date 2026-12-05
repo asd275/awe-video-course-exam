@@ -1,31 +1,31 @@
 <p align="center">
-  <img src="docs/shots/banner.png" alt="awe 视频课程智能组卷与备课工具" width="100%">
+  <img src="docs/shots/video-course-banner.png" alt="awe 视频自动组卷：分析B站课程、核验学科网原题、通过官网导出试卷" width="100%">
 </p>
 
-<h3 align="center">awe 视频课程智能组卷与备课工具</h3>
+<h1 align="center">awe · 视频自动组卷</h1>
 
 <p align="center">
-  分析 <b>B站课程视频</b>，结合参考资料和补充要求，按教学目标筛选<b>学科网原题</b>，通过官网组卷并导出试卷。<br>
-  支持难度、题量、考试时限、逐题教学适配核验和断点恢复，也提供学案、课件、练习与成绩分析工具。
+  从 <b>B站单集课程</b>整理教学范围，结合你的要求筛选<b>学科网原题</b>，通过官网导出学生卷与教师版。<br>
+  在本机网页确认范围、设置题量与难度、查看进度和预览试卷。
 </p>
 
 <p align="center">
   <img alt="Python" src="https://img.shields.io/badge/Python-3.10%2B-3776AB">
-  <img alt="MCP tools" src="https://img.shields.io/badge/MCP%20tools-36-2E86D6">
-  <img alt="排版规范" src="https://img.shields.io/badge/排版规范-12%20篇-E8710A">
-  <img alt="样例" src="https://img.shields.io/badge/样例-11%20份-70AD47">
-  <img alt="学科视觉" src="https://img.shields.io/badge/学科视觉-9%20科-0F9D58">
-  <img alt="栏目词表" src="https://img.shields.io/badge/栏目词表-150%20词-8B5CF6">
+  <img alt="本地部署" src="https://img.shields.io/badge/部署方式-本地运行-626260">
+  <img alt="题目来源" src="https://img.shields.io/badge/题目来源-学科网-2351A5">
   <img alt="License" src="https://img.shields.io/badge/License-MIT-yellow">
 </p>
 
 <p align="center">
-  装一次，任何支持 MCP 的客户端（<b>WorkBuddy</b> / Claude Code / Cline / Cherry Studio）都能调。
+  <a href="docs/视频自动组卷.md">安装与使用</a> ·
+  <a href="docs/组卷助手安装.md">Chrome 助手</a> ·
+  <a href="DESIGN.md">设计规范</a> ·
+  <a href="docs/无人干预验收.md">验收进展</a>
 </p>
 
 ---
 
-## 本地扩展 视频自动组卷
+## 项目说明
 
 本仓库基于 [wohongshi/jszz](https://github.com/wohongshi/jszz) 的 MIT 许可源码扩展，保留原有许可证和作者说明。当前私有版本包含参考资料上传、补充要求、教学目标驱动的精准筛题、逐题及整卷核验、阶段恢复，以及学科网官网原生文档导出。运行资料和账号配置不包含在仓库中。
 
@@ -33,17 +33,22 @@
 
 ## 它解决什么问题
 
-| 层 | 负责 | 换掉它意味着 |
-|---|---|---|
-| **素材获取** | B站/抖音/小红书/视频号下载；学科网搜资料、读预览、**还原可编辑 docx**、微信扫码登录；网络找图 | 手动翻网页、手抄题目 |
-| **文档生成** | 学案/试卷/练习讲义/成绩分析 → 可打印 A4 docx；课件 → 16:9 PPT（九科各一套视觉） | 一晚上手动排版 |
-| **版式与写作** | 从真实资料逆向的字体/字号/栏目词表/配色/答题语言（含评分边界、课堂口癖、图注句式、短句采分） | 「差不多就行」的 AI 排版 |
+| 环节 | 你可以做什么 |
+|---|---|
+| **提供课程** | 粘贴B站单集链接，按需添加课件、讲义和选题要求 |
+| **确认范围** | 对照讲解转写与画面OCR，核对已教知识和方法 |
+| **设置试卷** | 选择题型、题量、难度、考点配额和是否限制时长 |
+| **核验原题** | 从官网知识点、解题方法目录及标准关键词取得候选，核对原题、官方解析和教学适配 |
+| **官网下载** | 预览及下载学生卷、含官方答案与解析的教师版，查看来源和核验说明 |
+| **管理任务** | 在弹窗中搜索和筛选任务，暂停后保留进度，切换时保留草稿 |
 
 ## 长什么样
 
 网页只保留视频自动组卷这一入口，采用 `DESIGN.md` 的奶油色背景、白色卡片与炭黑按钮；登录、课程分析、组卷和下载都在同一页完成。
 
 <img src="docs/shots/video-course.png" alt="视频课程智能组卷：唯一网页入口" width="100%">
+
+<details><summary>附加备课工具的产出示例：学案、课件、练习与成绩分析</summary>
 
 九科课件封面（真实渲染）：
 
@@ -61,7 +66,13 @@
 |---|---|
 | <img src="docs/shots/sample_drill_p-5.png" width="205"> | <img src="docs/shots/sample_grade_p-1.png" width="205"> |
 
-## ✨ 亮点
+</details>
+
+## 附加备课工具
+
+项目保留基于原开源工具扩展的 MCP、学案、课件、练习和成绩分析能力。
+
+<details><summary>查看附加工具与资料规范</summary>
 
 - 🎯 **规范从真实资料来**——793 个文件全量抽取（788 成功、405 万字），6 片并行深读 479 份 +
   130 份 Word 全读：栏目词表 150 词、题源标注粒度、评分负面边界、课堂运营口癖、图注句式，见
@@ -96,6 +107,8 @@
 - 🚀 **一键讲评**——`zxxk_review_deck(document_id)`：学科网资料 → 打印卷 + 讲评 PPT 一步到位
 - 🧾 **产出体检**——越界/溢出/占位符残留/空白页自动查，`awe check` 一条命令
 
+</details>
+
 ## 架构
 
 ```mermaid
@@ -124,10 +137,12 @@ docs/           语料分析 · 全库深读发现 · Word深读发现 · 六科
 ```bash
 git clone https://github.com/asd275/awe-video-course-exam.git
 cd awe-video-course-exam
-pip install -e .                         # awe 命令 + mcp/python-docx/python-pptx/rapidocr
-sudo apt install nodejs                  # 过学科网 WAF 必需
-pip install yt-dlp && sudo apt install ffmpeg   # 可选：下载 B 站音视频
+pip install -e ".[course]"              # 安装视频组卷、转写、OCR及网页依赖
+sudo apt install ffmpeg                  # Linux：视频和音频处理
+awe web --port 8770                     # 打开 http://127.0.0.1:8770/
 ```
+
+需要普通Chrome和可在命令行运行的ffmpeg。Windows安装步骤、模型配置和Chrome助手连接方式见[安装与使用](docs/视频自动组卷.md)。
 
 > 不想装成包也行：`pip install -r requirements.txt`，把命令里的 `awe` 换成
 > `python -m awe.cli`，`PYTHONPATH` 指向 `server/`。
