@@ -1,77 +1,77 @@
-"""配置与本地状态：~/.awe/"""
+"""视频组卷的本地路径、设置和凭据存储。"""
 from __future__ import annotations
-
 import json
 import os
+import tempfile
 from pathlib import Path
-from typing import Any
+
 
 def data_home():
-    """新配置优先；保留旧目录的读取兼容，防止改名导致账号和作业丢失。"""
-    selected=os.environ.get('AWE_HOME') or os.environ.get('JSZZ_HOME')
-    if selected:return Path(selected)
-    current=Path.home()/'.awe'
-    legacy=Path.home()/'.jszz'
-    return legacy if not current.exists() and legacy.exists() else current
+    location=os.environ.get('AWE_HOME')
+    return Path(location).expanduser() if location else Path.home()/'.awe'
 
-HOME = data_home()
-CONFIG = HOME / "config.json"
-COOKIE_DIR = HOME / "cookies"
-OUT_DIR = HOME / "out"
-LOG_DIR = HOME / "logs"
 
-DEFAULTS: dict[str, Any] = {
-    "school": "",
-    "author": "",
-    "theme": "blue",
-    "paper_theme": "ink",
-    "out_dir": str(OUT_DIR),
-    "webui_port": 8770,
-    "bilibili_quality": "1080",
-}
+HOME=data_home()
+_INITIAL_HOME=HOME
+OUT_DIR=HOME/'out'
+COOKIE_DIR=HOME/'cookies'
+LOG_DIR=HOME/'logs'
 
-def ensure_dirs() -> None:
-    for d in (HOME, COOKIE_DIR, OUT_DIR, LOG_DIR, Path(DEFAULTS["out_dir"])):
-        d.mkdir(parents=True, exist_ok=True)
 
-def load() -> dict[str, Any]:
-    ensure_dirs()
-    cfg = dict(DEFAULTS)
-    if CONFIG.exists():
-        try:
-            cfg.update(json.loads(CONFIG.read_text("utf-8")))
-        except Exception:
-            pass
-    return cfg
+def _cookie_directory():
+    return COOKIE_DIR if COOKIE_DIR!=_INITIAL_HOME/'cookies' else HOME/'cookies'
 
-def save(cfg: dict[str, Any]) -> None:
-    ensure_dirs()
-    CONFIG.write_text(json.dumps(cfg, ensure_ascii=False, indent=1), "utf-8")
 
-def set_value(key: str, value: Any) -> dict[str, Any]:
-    cfg = load()
-    cfg[key] = value
-    save(cfg)
-    return cfg
+def ensure_dirs():
+    for directory in (HOME,HOME/'private',HOME/'out',_cookie_directory(),HOME/'logs'):
+        directory.mkdir(parents=True,exist_ok=True)
 
-def cookie_path(site: str) -> Path:
-    ensure_dirs()
-    return COOKIE_DIR / f"{site}.txt"
 
-def read_cookie(site: str) -> str:
-    p = cookie_path(site)
-    return p.read_text("utf-8").strip() if p.exists() else ""
+def _write(path,text):
+    path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
+    temporary=None
+    try:
+        with tempfile.NamedTemporaryFile(mode='w',encoding='utf-8',dir=path.parent,delete=False) as target:
+            temporary=Path(target.name);target.write(text);target.flush();os.fsync(target.fileno())
+        os.chmod(temporary,0o600);os.replace(temporary,path)
+    finally:
+        if temporary is not None:temporary.unlink(missing_ok=True)
 
-def write_cookie(site: str, value: str) -> Path:
-    p = cookie_path(site)
-    p.write_text(value.strip() + "\n", "utf-8")
-    os.chmod(p, 0o600)
-    return p
 
-def out_dir(sub: str = "") -> Path:
-    cfg = load()
-    d = Path(cfg.get("out_dir") or OUT_DIR)
-    if sub:
-        d = d / sub
-    d.mkdir(parents=True, exist_ok=True)
-    return d
+def load():
+    result={'out_dir':str(HOME/'out'),'webui_port':8770}
+    try:value=json.loads((HOME/'config.json').read_text('utf-8'))
+    except (OSError,ValueError):return result
+    if isinstance(value,dict):result.update({key:value[key] for key in result if key in value})
+    return result
+
+
+def save(value):
+    if not isinstance(value,dict):raise ValueError('配置必须是对象')
+    selected={**load(),**{key:value[key] for key in ('out_dir','webui_port') if key in value}}
+    port=selected['webui_port']
+    if isinstance(port,bool) or not isinstance(port,int) or not 1<=port<=65535:raise ValueError('服务端口无效')
+    if not isinstance(selected['out_dir'],str) or not selected['out_dir'].strip():raise ValueError('输出目录无效')
+    _write(HOME/'config.json',json.dumps(selected,ensure_ascii=False,indent=2))
+
+
+def cookie_path(site):
+    if site!='bilibili':raise ValueError('仅支持课程平台登录资料')
+    return _cookie_directory()/'bilibili.txt'
+
+
+def read_cookie(site):
+    try:return cookie_path(site).read_text('utf-8').strip()
+    except FileNotFoundError:return ''
+
+
+def write_cookie(site,value):
+    if not isinstance(value,str) or any(character in value for character in '\r\n'):
+        raise ValueError('登录资料格式无效')
+    destination=cookie_path(site);_write(destination,value.strip()+'\n');return destination
+
+
+def out_dir(sub=''):
+    base=Path(load()['out_dir']).expanduser().resolve();target=(base/sub).resolve()
+    if not target.is_relative_to(base):raise ValueError('输出目录超出配置范围')
+    target.mkdir(parents=True,exist_ok=True);return target

@@ -145,15 +145,15 @@ def handle_post(handler, path, body):
                 raise NeedAction('browser_busy','请先停止正在运行的任务，再断开Chrome连接')
             result = close_login()
         elif path == '/api/course/bilibili/qr/start':
-            from . import qrlogin
-            value=qrlogin.start('bilibili')
+            from . import course_login
+            value=course_login.start('bilibili')
             if not value.get('ok'):raise NeedAction('needs_network','暂时无法获取B站二维码，请稍后重新获取')
             result={'ok':True,**{key:value[key] for key in ('key','qr','expires_in') if key in value}}
         elif path == '/api/course/bilibili/qr/poll':
-            from . import qrlogin
+            from . import course_login
             key=body.get('key')
             if not isinstance(key,str) or not re.fullmatch('[0-9a-zA-Z]{16,64}',key):raise ValueError('B站二维码编号无效，请重新获取')
-            value=qrlogin.poll(key,'bilibili')
+            value=course_login.poll(key,'bilibili')
             if not value.get('ok'):raise NeedAction('needs_network','暂时无法确认B站扫码状态，请稍后重新获取二维码')
             state=value.get('state')
             if state=='ok':

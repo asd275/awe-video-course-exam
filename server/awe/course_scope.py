@@ -7,14 +7,14 @@ from .course_precision import evidence_sources
 
 
 @lru_cache(maxsize=16)
-def _sources(path,stamp,enhanced):
-    return evidence_sources(json.loads(Path(path).read_text('utf-8')),enhanced=enhanced)
+def _sources(content,enhanced):
+    return evidence_sources(json.loads(content),enhanced=enhanced)
 
 
 def scope_evidence(job,root):
     path=Path(root)/'课程素材.json'
     if not path.is_file():return []
-    sources=_sources(str(path),path.stat().st_mtime_ns,job.get('material_context_version')==1)
+    sources=_sources(path.read_bytes(),job.get('material_context_version')==1)
     result=[]
     for topic in (job.get('course_analysis') or job.get('analysis') or {}).get('topics',[]):
         phrase=re.sub(r'\s+','',topic)

@@ -8,7 +8,7 @@ import requests
 from pathlib import Path
 from urllib.parse import parse_qs,urlsplit
 from . import config
-from .bilibili import BilibiliClient
+from .course_video import BilibiliClient
 from .course_core import NeedAction,atomic_json,shared_url
 
 

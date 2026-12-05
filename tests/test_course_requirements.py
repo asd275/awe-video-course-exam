@@ -98,12 +98,15 @@ class RequirementsTests(unittest.TestCase):
         with patch('awe.course_jobs.manager',return_value=jobs),contextlib.redirect_stdout(io.StringIO()):
             main(['course',REQUEST['url'],'--requirements',REQUIREMENTS])
         self.assertEqual(jobs.create.call_args.args[0]['requirements'],REQUIREMENTS)
-    def test_tool_forwards_requirements_without_running_real_jobs(self):
-        from awe.server import course_paper_create
-        jobs=Mock();jobs.create.return_value={'status':'created'}
-        with patch('awe.course_jobs.manager',return_value=jobs):
-            course_paper_create(REQUEST['url'],requirements=REQUIREMENTS)
-        self.assertEqual(jobs.create.call_args.args[0]['requirements'],REQUIREMENTS)
+    def test_cli_resume_retains_saved_requirements_without_recreating_job(self):
+        from awe.cli import main
+        jobs=Mock();jobs.resume.return_value={'status':'completed','request':{'requirements':REQUIREMENTS}}
+        output=io.StringIO()
+        with patch('awe.course_jobs.manager',return_value=jobs),contextlib.redirect_stdout(output):
+            main(['course','--resume','a'*12])
+        jobs.create.assert_not_called();jobs.resume.assert_called_once_with('a'*12,background=False)
+        import json
+        self.assertEqual(json.loads(output.getvalue())['request']['requirements'],REQUIREMENTS)
 
 
 if __name__=='__main__':unittest.main()

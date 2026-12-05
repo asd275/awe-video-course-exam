@@ -8,7 +8,7 @@ from http.server import ThreadingHTTPServer
 from unittest.mock import patch
 import requests
 from awe import config
-from awe.webui import Handler
+from awe.app import Handler
 from awe.course_jobs import CourseJobs
 
 
@@ -86,7 +86,7 @@ class HttpTests(unittest.TestCase):
         (private_root()/'chrome-session.json').unlink()
 
     def test_retired_console_endpoints_cannot_modify_settings_or_credentials(self):
-        with patch('awe.config.write_cookie') as cookie,patch('awe.config.save') as save,patch('awe.qrlogin.start') as qr:
+        with patch('awe.config.write_cookie') as cookie,patch('awe.config.save') as save,patch('awe.course_login.start') as qr:
             self.assertEqual(requests.get(self.url+'/api/status',timeout=5).status_code,404)
             for path in ('/api/cookie','/api/config','/api/test','/api/qr/start','/api/qr/poll'):
                 with self.subTest(path=path):
@@ -97,12 +97,12 @@ class HttpTests(unittest.TestCase):
     def test_course_bilibili_qr_saves_credentials_only_on_server(self):
         key='a'*32;secret='SESSDATA=offline-secret; bili_jct=offline-only'
         with patch.object(config,'COOKIE_DIR',self.root/'bili-test-cookies'):
-            with patch('awe.qrlogin.start',return_value={'ok':True,'key':key,'qr':'data:image/png;base64,offline','expires_in':180,
+            with patch('awe.course_login.start',return_value={'ok':True,'key':key,'qr':'data:image/png;base64,offline','expires_in':180,
                 'cookie':secret,'url':'https://example.invalid/private'}):
                 response=requests.post(self.url+'/api/course/bilibili/qr/start',json={},timeout=5)
             self.assertEqual(response.status_code,200)
             self.assertEqual(set(response.json()),{'ok','key','qr','expires_in'})
-            with patch('awe.qrlogin.poll',return_value={'ok':True,'state':'ok','cookie':secret,'has_sessdata':True}):
+            with patch('awe.course_login.poll',return_value={'ok':True,'state':'ok','cookie':secret,'has_sessdata':True}):
                 response=requests.post(self.url+'/api/course/bilibili/qr/poll',json={'key':key},timeout=5)
             self.assertEqual(response.status_code,200);self.assertEqual(response.json()['state'],'ok')
             self.assertNotIn('SESSDATA',response.text);self.assertNotIn('offline-secret',response.text)
@@ -111,13 +111,13 @@ class HttpTests(unittest.TestCase):
             self.assertEqual(state.json(),{'has_cookie':True});self.assertNotIn('SESSDATA',state.text)
 
     def test_course_bilibili_login_checks_origin_key_and_complete_credentials(self):
-        with patch('awe.qrlogin.start') as start:
+        with patch('awe.course_login.start') as start:
             response=requests.post(self.url+'/api/course/bilibili/qr/start',json={},headers={'Origin':'https://example.com'},timeout=5)
             self.assertEqual(response.status_code,403);start.assert_not_called()
-        with patch('awe.qrlogin.poll') as poll:
+        with patch('awe.course_login.poll') as poll:
             response=requests.post(self.url+'/api/course/bilibili/qr/poll',json={'key':'bad'},timeout=5)
             self.assertEqual(response.status_code,400);poll.assert_not_called()
-        with patch('awe.qrlogin.poll',return_value={'ok':True,'state':'ok','cookie':'incomplete','has_sessdata':False}),patch('awe.config.write_cookie') as save:
+        with patch('awe.course_login.poll',return_value={'ok':True,'state':'ok','cookie':'incomplete','has_sessdata':False}),patch('awe.config.write_cookie') as save:
             response=requests.post(self.url+'/api/course/bilibili/qr/poll',json={'key':'a'*32},timeout=5)
             self.assertEqual(response.status_code,409);save.assert_not_called()
     def test_settings_never_return_secret(self):

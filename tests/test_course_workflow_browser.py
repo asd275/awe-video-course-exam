@@ -15,7 +15,7 @@ from awe.course_jobs import CourseJobs
 from awe.course_core import NeedAction
 from awe.course_workflow import configure
 from awe.course_references import ReferenceStore
-from awe.webui import Handler
+from awe.app import Handler
 from test_course_jobs import REQUEST,offline_exporter
 from test_course_precision import MATERIAL,BLUEPRINT
 from test_course_precision_jobs import PrecisionModel,PrecisionBank

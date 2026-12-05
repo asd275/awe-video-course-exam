@@ -120,15 +120,13 @@ class ReferenceTests(unittest.TestCase):
         with patch.object(client,'complete',return_value=result),self.assertRaises(NeedAction):
             client.analyze(MATERIAL,references=[{'id':'a'*32,'name':'课堂.txt','text':'重点：动量'}])
 
-    def test_cli_and_tool_can_use_uploaded_reference_ids(self):
+    def test_cli_can_use_multiple_uploaded_reference_ids(self):
         from awe.cli import main
-        from awe.server import course_paper_create
-        ids=['a'*32];jobs=Mock();jobs.create.return_value={'status':'completed'}
+        ids=['a'*32,'b'*32];jobs=Mock();jobs.create.return_value={'status':'completed'}
         with patch('awe.course_jobs.manager',return_value=jobs),contextlib.redirect_stdout(io.StringIO()):
-            main(['course',REQUEST['url'],'--reference-id',ids[0]])
+            main(['course',REQUEST['url'],'--reference-id',ids[0],'--reference-id',ids[1],'--requirements','只考已教位移关系'])
         self.assertEqual(jobs.create.call_args.args[0]['reference_ids'],ids)
-        with patch('awe.course_jobs.manager',return_value=jobs):course_paper_create(REQUEST['url'],reference_ids=ids)
-        self.assertEqual(jobs.create.call_args.args[0]['reference_ids'],ids)
+        self.assertEqual(jobs.create.call_args.args[0]['requirements'],'只考已教位移关系')
     def test_jobs_snapshot_and_resume_without_reparse(self):
         store=self.store();value=store.upload('课堂.txt','只考位移关系'.encode(),background=False)
         model=Mock();model.probe.return_value={}

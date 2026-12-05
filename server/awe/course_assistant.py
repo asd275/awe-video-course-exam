@@ -265,7 +265,8 @@ def handle_transport(handler):
         if not 0<length<=24*1024*1024:raise ValueError()
         if handler.headers.get('Content-Type','').split(';')[0]!='application/json':raise ValueError()
         handler.connection.settimeout(30)
-        body=json.loads(handler.rfile.read(length))
+        raw=handler.rfile.read(length);handler._input_consumed=True
+        body=json.loads(raw)
         if not isinstance(body,dict):raise ValueError()
         handler._json(value.poll(body))
     except (ValueError,OSError):handler._json({'ok':False,'error':'助手传输无效'},400)
