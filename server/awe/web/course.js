@@ -20,6 +20,8 @@ statuses.needs_speech_gpu='GPU转写需要处理';
 statuses.needs_browser_connection='需要连接正常Chrome';
 statuses.needs_manual_verification='等待手动验证 · 调试已释放';
 statuses.generation_authorized='准备使用现有题目生成';
+statuses.execution_budget_reached='自动运行预算已用完';
+statuses.needs_catalog_mapping='官方分类尚未匹配';
 const fileNames={precision:'教学匹配说明',student:'学生卷 Word',teacher:'教师版 Word',receipt:'官网导出记录',sources:'题目来源',sources_json:'来源数据',scope:'课程范围',verification:'核验摘要',references:'资料使用说明',bundle:'打包下载全部文件'};
 function readSaved(key,fallback){try{return JSON.parse(sessionStorage.getItem(key))??fallback}catch{return fallback}}
 function save(key,value){try{sessionStorage.setItem(key,JSON.stringify(value))}catch{}}
@@ -29,7 +31,7 @@ let draft=readSaved('awe-material-draft',{});
 let submissionId=draft.submission_id||token();
 let activeJob=readSaved('awe-active-job','');
 let modelReady=false,starting=false,polling=false,viewInitialized=false;
-let workspaceView=readSaved('awe-workspace-view',''),currentJob=null,savedModel='',loginWindowState='unknown',savedBase='',modelLoading=true,settingsLoadFailed=false,loginAttempted=false;
+let workspaceView=readSaved('awe-workspace-view',''),currentJob=null,savedModel='',loginWindowState='unknown',savedBase='',savedReviewWorkers=2,modelLoading=true,settingsLoadFailed=false,loginAttempted=false;
 let bankBrowserMode='dedicated';
 function isNormalChrome(){return ['extension','assistant'].includes(bankBrowserMode)}
 const references=[],jobNodes=new Map(),historyNodes=new Map();
@@ -76,7 +78,7 @@ function jobState(job){
   else if(state==='completed'){kind='success';icon='✓'}
   else if(['search_paused','interrupted','task_paused'].includes(state)){kind='paused';icon='Ⅱ'}
   else if(['failed','selection_invalid','official_export_failed'].includes(state)){kind='error';icon='!'}
-  else if(state.startsWith('needs_')||['requirements_unmet','insufficient_questions','time_exceeded','browser_busy'].includes(state)){kind='attention';icon='!'}
+  else if(state.startsWith('needs_')||['requirements_unmet','insufficient_questions','time_exceeded','browser_busy','execution_budget_reached'].includes(state)){kind='attention';icon='!'}
   const headings={queued:'等待开始下一步',created:'课程已创建',configured:'正在保存试卷要求',
     search_authorized:'准备补找下一轮题目',generation_authorized:'准备使用现有合适题目生成',
     needs_settings:'确认课程范围与试卷要求',needs_blueprint:'核对组卷方案',
@@ -102,6 +104,8 @@ function jobState(job){
     completed:'先预览学生卷与教师版，核对后下载 Word 或打包文件。'};
   let label=statuses[state]||'状态待确认',heading=headings[state]||job.stage||'请查看当前处理提示';
   let help=next[state]||('点击“'+retryLabel(job)+'”继续，已保存的进度会复用。');
+  if(state==='execution_budget_reached')help='进度已保留；请查看缺口，调整范围或试卷要求后再运行。';
+  if(state==='needs_catalog_mapping')help='查看官方目录映射缺口，核对课程分析与目录范围；程序没有改写关键词继续搜索。';
   if(state==='completed'&&job.export_source!=='xkw_official'){kind='attention';icon='!';label='旧版本地文档';heading='可继续改为官网导出';help='点击“改为官网导出”，复用已有选题继续。'}
   if(bankBrowserMode==='assistant'&&state==='needs_manual_verification'){label=job.auto_verification_resume?'等待验证 · 通过后自动继续':'等待官网手动验证';heading='请在任务页完成官网验证';if(job.auto_verification_resume)help='手动验证通过后，程序检测到页面恢复会自动继续，无需返回点击按钮。可随时停止并保留进度。'}
   if(state==='needs_manual_verification'&&job.verification_phase==='cooldown'){label='验证已通过 · 正在等待';heading='减少访问频率后自动继续';help='无需再次验证。短暂等待后程序会自动继续，也可停止并保留进度。'}
@@ -124,6 +128,22 @@ function renderJobStatus(box,job){
     if(long)panel.append(details('查看完整提示',job.message));
   }
   if(job.stop_requested&&['running','queued'].includes(job.status))panel.append(element('p','正在等待当前请求结束并保存进度，随后停止。停止前请保留本地服务运行。','scope-warning'));
+  const delivery=job.delivery_progress;
+  if(delivery?.audit_passed){
+    const facts=element('div',undefined,'delivery-progress');facts.setAttribute('aria-label','交付进度');
+    for(const text of ['整卷核验通过 '+delivery.selected_count+'题','学生卷'+(delivery.student?'已保存':'待下载'),'教师版'+(delivery.teacher?'已保存':'待下载')])facts.append(element('span',text,'status-fact'));
+    panel.append(facts);
+    if(!delivery.complete)panel.append(element('p','选题已通过；两版文件全部检查通过后才算整份试卷完成。','small'));
+  }
+  if(job.execution_policy?.enabled){
+    panel.append(element('p','自动处理：最多3轮、240道候选、累计45分钟；临时故障最多自动恢复2次。','small'));
+    if(job.automatic_retry_count)panel.append(element('p','已自动恢复 '+job.automatic_retry_count+' 次，已完成步骤继续复用。','small'));
+  }
+  if(job.review_execution?.workers>1){
+    const value=job.review_execution;
+    const reduced=Number.isFinite(value.effective_workers)&&value.effective_workers<value.workers?'；当前模型请求上限已降至 '+value.effective_workers:'';
+    panel.append(element('p','核验任务并发上限 '+value.workers+reduced+'；已提交 '+value.batches+' 批。原题读取与核验可重叠进行，结论统一校验保存。','small'));
+  }
   const progress=job.precision_progress;
   if(progress&&!['completed','needs_settings','needs_blueprint'].includes(job.status)){
     const facts=element('div',undefined,'status-facts');
@@ -183,7 +203,7 @@ function updateWorkspace(job,setupStage){
   renderHistory();
 }
 $('close-model').onclick=()=>$('model-panel').close();
-$('model-panel').addEventListener('close',()=>{$('key').value='';$('base').value=savedBase||'https://api.deepseek.com';$('model').value=savedModel||'deepseek-flash'});
+$('model-panel').addEventListener('close',()=>{$('key').value='';$('base').value=savedBase||'https://api.deepseek.com';$('model').value=savedModel||'deepseek-flash';$('review-workers').value=String(savedReviewWorkers)});
 $('open-bili').onclick=()=>openBiliLogin();$('close-bili').onclick=()=>$('bili-panel').close();
 $('open-background').onclick=()=>{const item=lastJobs.find(item=>['running','queued','created','configured','search_authorized','generation_authorized'].includes(item.status));if(item)selectJob(item.id)};
 $('stop-job').onclick=event=>action(event.currentTarget,'workspace-note',async()=>{if(!currentJob)return;const result=await api('/api/course/stop',{id:currentJob.id});await jobs(true);note('workspace-note',result.status==='completed'?'任务已完成，可预览试卷。':result.status==='task_paused'?'任务已停止，进度已保留。':'已请求停止；当前请求结束并保存进度后会停下。')});
@@ -304,13 +324,13 @@ $('references').onchange=async event=>{
   }
 };
 async function settings(){
-  const value=await api('/api/course/settings');savedBase=value.base_url;savedModel=value.model;modelReady=value.has_key;modelLoading=false;settingsLoadFailed=false;
-  $('base').value=savedBase;$('model').value=savedModel;note('key-state',modelReady?'已保存密钥，留空会保留现有密钥。':'尚未配置密钥');updatePrerequisites();updateStart();
+  const value=await api('/api/course/settings');savedBase=value.base_url;savedModel=value.model;savedReviewWorkers=value.review_workers??2;modelReady=value.has_key;modelLoading=false;settingsLoadFailed=false;
+  $('base').value=savedBase;$('model').value=savedModel;$('review-workers').value=String(savedReviewWorkers);note('key-state',modelReady?'已保存密钥，留空会保留现有密钥。':'尚未配置密钥');updatePrerequisites();updateStart();
 }
 $('open-model').onclick=openModelSettings;
 $('model-form').onsubmit=event=>{event.preventDefault();action(event.submitter||$('model-form').querySelector('[type=submit]'),'model-note',async()=>{
   const unlock=lockForm($('model-form'));try{
-  note('model-note','正在保存并测试模型连接…');await api('/api/course/settings',{base_url:$('base').value,model:$('model').value,api_key:$('key').value});$('key').value='';await settings();
+  note('model-note','正在保存并测试模型连接…');await api('/api/course/settings',{base_url:$('base').value,model:$('model').value,api_key:$('key').value,review_workers:Number($('review-workers').value)});$('key').value='';await settings();
   const result=await api('/api/course/probe',{});$('models').replaceChildren(...result.models.map(x=>{const option=element('option');option.value=x;return option}));note('model-note','连接通过，可以分析课程。');note('start-note','');note('workspace-note','模型设置已保存，连接测试通过。');$('model-panel').close()
   }finally{unlock()}
 })};
@@ -467,11 +487,17 @@ function renderSetup(box,job){
   advanced.append(element('p','未启用时仅报告预计用时；启用后按时限筛选，不会自动减题。','small'));
   const requirements=element('textarea');requirements.maxLength=2000;requirements.rows=2;requirements.value=current.requirements||'';requirements.placeholder='例如：重点辨析易错概念，避免计算量大的题。';field(exam,'其他选题要求（可选）',requirements);
   const result=element('p','','note');result.setAttribute('role','status');
+  const runDefaults=readSaved('awe-run-preferences',{enabled:true,flexible_allocation:false});
+  const runPolicy=saved.execution||job.execution_policy||runDefaults;
+  const automatic=checkbox('自动补题和恢复临时故障',runPolicy.enabled!==false);
+  const flexible=checkbox('允许微调考点题量（全部启用考点仍须覆盖，总题量不变）',runPolicy.flexible_allocation===true);
+  advanced.append(automatic.label,element('p','最多3轮、240道候选、累计运行45分钟；临时故障最多恢复2次。登录、验证码、权限和质量问题会保留进度并提示。','small'),flexible.label);
   const review=checkbox('先查看并调整详细方案',saved.review_plan===true);advanced.append(review.label,element('p','需要逐项调整配额、题型或方法时启用；默认自动分配。','small'));exam.append(advanced);
   if(job.can_cancel_settings)exam.append(button('取消修改，返回原任务',async()=>{await api('/api/course/cancel-settings',{id:job.id,revision:job.settings_revision});forget(key);await jobs(true)}));
   const submit=element('button','确认要求，开始组卷','primary');submit.type='submit';exam.append(submit,result);
   function values(){return {scope_topics:scopeControls.filter(x=>x.checked).map(x=>x.value),count:Number(count.value),difficulty:difficulty.value,student_level:level.value,time_limit:limited.input.checked,minutes:limited.input.checked?Number(minutes.value):(Number(minutes.value)>0&&Number.isInteger(Number(minutes.value))&&Number(minutes.value)<=180?Number(minutes.value):40),question_types:[...new Set([...picker.value(),...otherTypes.value.split(/[、,，\n]/).map(x=>x.trim()).filter(Boolean)])],requirements:requirements.value}}
-  function persist(){advanced.firstChild.textContent='更多设置 · '+level.selectedOptions[0].textContent+' · '+(limited.input.checked?'限时'+(minutes.value||'待填写')+'分钟':'不限时长')+' · '+(review.input.checked?'先看详细方案':'自动分配');save(key,{...values(),review_plan:review.input.checked,revision:job.settings_revision,stage:2})}
+  function execution(){return {enabled:automatic.input.checked,flexible_allocation:flexible.input.checked}}
+  function persist(){advanced.firstChild.textContent='更多设置 · '+level.selectedOptions[0].textContent+' · '+(limited.input.checked?'限时'+(minutes.value||'待填写')+'分钟':'不限时长')+' · '+(review.input.checked?'先看详细方案':'自动分配');save(key,{...values(),execution:execution(),review_plan:review.input.checked,revision:job.settings_revision,stage:2})}
   function showStage(){form.dataset.stage='2';scope.hidden=false;exam.hidden=false;summary.textContent='本次范围：'+scopeControls.filter(x=>x.checked).map(x=>x.value).join('、');persist();updateWorkspace(job,2)}
   form.addEventListener('input',()=>{summary.textContent='本次范围：'+scopeControls.filter(x=>x.checked).map(x=>x.value).join('、');persist()});form.addEventListener('change',persist);
   showStage();
@@ -480,7 +506,7 @@ function renderSetup(box,job){
     if(!settings.scope_topics.length){showStage(2);localNote(scopeNote,'至少选择一个知识点。',true);return}
     if(settings.question_types.length>10){localNote(result,'最多选择10种题型。',true);return}
     const unlock=lockForm(form);localNote(result,review.input.checked?'正在准备详细方案…':'正在保存要求，随后自动找题组卷…');
-    try{await api('/api/course/configure',{id:job.id,revision:job.settings_revision,settings,review_plan:review.input.checked});forget(key);await jobs(true)}
+    try{await api('/api/course/configure',{id:job.id,revision:job.settings_revision,settings,review_plan:review.input.checked,execution:execution()});save('awe-run-preferences',execution());forget(key);await jobs(true)}
     catch(error){jobError(result,job,error)}finally{unlock()}
   };
   box.append(form);
@@ -532,6 +558,19 @@ function renderBlueprint(box,job,group=''){
   }
   panel.append(form);box.append(panel);
 }
+function officialNodeEvidence(route){
+  const box=element('span');let label=element('span',route.name);
+  try{
+    const url=new URL(route.url||route.official_url);
+    if(url.protocol==='https:'&&url.hostname==='zujuan.xkw.com'&&!url.username&&!url.password&&!url.search&&!url.hash&&/^\/(?:gz|cz)(?:yw|sx|yy|wl|hx|sw|zz|ls|dl)\/(?:zsd|jtff)\d+/.test(url.pathname)){
+      label=element('a',route.name);label.href=url.href;label.target='_blank';label.rel='noopener noreferrer';
+    }
+  }catch{}
+  box.append(label);
+  if(route.official_id)box.append(element('span',' · 官网编号 '+route.official_id,'small'));
+  if(route.path?.length)box.append(element('p','官方路径：'+route.path.concat(route.name).join(' › '),'small'));
+  return box;
+}
 function renderEvidence(box,job,showAdjustments=true,group='',showProgress=true){
   if(job.references?.length){const panel=details('参考资料及用途',undefined,group);for(const reference of job.analysis?.references||job.references){const usage=(job.analysis?.reference_usage||[]).find(x=>x.id===reference.id);panel.append(element('p',reference.name+' · '+(PURPOSES[reference.purpose]||'教学参考')+'\n'+(usage?.usage||'课程分析将按所选用途使用这份资料。')+(reference.partial?'\n模型使用部分摘录。':''),'small scope'))}box.append(panel)}
   if(job.precision_progress){
@@ -540,7 +579,12 @@ function renderEvidence(box,job,showAdjustments=true,group='',showProgress=true)
     const goals=Object.fromEntries((job.blueprint?.objectives||[]).map(x=>[x.id,x.title]));const missing=Object.entries(value.deficits||{}).filter(([,count])=>count>0);
     if(missing.length){const panel=details((job.existing_generation?'原方案未满足的考点':'查看待补齐的考点')+'（'+missing.length+'项）',undefined,group);for(const [id,count] of missing){const row=element('p',undefined,'coverage-gap');row.append(element('span',goals[id]||'目标'),element('strong','还缺'+count+'题'));panel.append(row)}box.append(panel)}
   }
-  if(job.retrieval_report){const panel=details('检索入口与补搜说明',undefined,group);for(const route of job.retrieval_report.routes||[])panel.append(element('p',route.kind+'：'+route.name,'small'));for(const warning of job.retrieval_report.warnings||[])panel.append(element('p',warning,'small'));box.append(panel)}
+  if(job.retrieval_report){const panel=details('检索入口与补搜说明',undefined,group),report=job.retrieval_report;
+    if(report.mapping_mode==='official_nodes_only')panel.append(element('p','课程内容保持不变，仅进入映射到的官方分类节点，不生成关键词补搜。','small'));
+    const seenReasons=new Set();for(const route of report.routes||[]){const row=element('div',undefined,'small');row.append(element('span',route.kind+'：'),officialNodeEvidence(route));panel.append(row);if(route.mapping_reason&&!seenReasons.has(route.mapping_reason)){panel.append(element('p',route.mapping_reason,'small'));seenReasons.add(route.mapping_reason)}}
+    for(const gap of report.mapping_gaps||[])panel.append(element('p','尚未映射：'+gap.title+'。'+gap.reason,'scope-warning'));
+    for(const warning of [...(report.warnings||[]),...(report.catalog_warnings||[])])panel.append(element('p',warning,'small'));
+    if(report.official_guidance?.length){const sources=details('官方使用依据');for(const source of report.official_guidance){const line=element('p',undefined,'small'),link=element('a',source.title);link.href=source.url;link.target='_blank';link.rel='noopener noreferrer';line.append(link);sources.append(line)}panel.append(sources)}box.append(panel)}
   if(showAdjustments&&job.precision_report?.existing_generation){const result=job.precision_report.existing_generation;const panel=details('本次题数、考点调整与排除说明',result.notice,group);for(const change of result.coverage_changes||[])panel.append(element('p',change.title+'：原定'+change.requested+'题，实际'+change.actual+'题','small'));for(const [id,reason] of Object.entries(result.excluded_questions||{}))panel.append(element('p','已排除平台题号 '+id+'：'+reason,'small scope'));box.append(panel)}
   if(job.precision_report){const panel=details('逐题选用理由与整卷检查',job.precision_report.paper_audit.feedback,group);for(const fit of job.precision_report.question_checks){const row=element('div',undefined,'goal');row.append(element('h4',fit.type+' · 平台题号 '+fit.id),element('p',fit.reason+'\n官方解析依据：'+fit.answer_evidence+'\n预计作答：'+fit.estimated_minutes+'分钟','small scope'));panel.append(row)}box.append(panel)}
 }
@@ -548,7 +592,7 @@ function renderSearchChoice(box,job){
   const choice=job.search_choice;if(!choice)return;
   const offer=job.existing_offer;
   const panel=element('div',undefined,'search-choice');
-  const recent=choice.last_round_result;if(recent)panel.append(element('p','上一轮新增候选 '+recent.new_candidates+' 题，新增适配 '+recent.new_eligible+' 题；继续将只补找下一轮。','search-round-result'));
+  const recent=choice.last_round_result;if(recent)panel.append(element('p','上一轮新增候选 '+recent.new_candidates+' 题，新增适配 '+recent.new_eligible+' 题。'+(choice.can_continue?'继续将读取尚未完成的分页。':'当前没有可继续读取的分页。'),'search-round-result'));
   if(job.status==='needs_search_decision')panel.append(element('h4','是否继续找题？'),element('p','可以用现有合适题目生成试卷，或保留进度继续找题。','small'));
   const generateButton=element('button','用现有题目生成','primary');generateButton.type='button';generateButton.disabled=!offer?.can_generate;
   if(offer?.can_generate)panel.append(element('p',offer.notice+'点击后不再检索；整卷复核若发现不合适题目，会剔除后使用剩余题目到学科网组卷，实际题数及配比变化会在结果中说明。','small scope'));
@@ -566,7 +610,7 @@ function renderSearchChoice(box,job){
   continueButton.onclick=()=>choose('continue');pauseButton.onclick=()=>choose('pause');
   continueButton.disabled=job.status!=='task_paused'&&!choice.can_continue;
   panel.append(generateButton,continueButton,pauseButton);
-  if(!choice.can_continue&&job.status!=='task_paused')panel.append(element('p','已达到本次240道候选上限。可先保留结果，再调整范围或试卷要求。','small'));
+  if(!choice.can_continue&&job.status!=='task_paused')panel.append(element('p',choice.continue_block_reason||'当前没有可继续读取的入口，进度已保留。','small'));
   panel.append(button('调整范围和试卷要求',async()=>{await api('/api/course/edit-settings',{id:job.id});await jobs(true)}),status);
   box.append(panel);
 }
@@ -574,7 +618,7 @@ function renderRecovery(box,job){
   if(['needs_search_decision','search_paused'].includes(job.status)||(job.status==='task_paused'&&job.search_choice)){renderSearchChoice(box,job);return}
   if(['running','queued','completed','needs_settings','needs_blueprint'].includes(job.status))return;
   if(job.status==='needs_model')box.append(button('打开模型设置',async()=>openModelSettings()));
-  if(job.status==='needs_login')box.append(button('打开题库登录',async()=>{openBankSettings();if(!$('login').hidden)$('login').click()}));
+  if(job.status==='needs_login'&&bankBrowserMode!=='assistant')box.append(button('打开题库登录',async()=>{openBankSettings();if(!$('login').hidden)$('login').click()}));
   if(job.status==='needs_browser_connection')box.append(button('连接正常Chrome',openBrowserSettings));
   if(job.status==='needs_manual_verification'&&(bankBrowserMode!=='assistant'||loginWindowState!=='ready'))box.append(button(bankBrowserMode==='assistant'?'连接组卷助手':'验证后重新连接Chrome',openBrowserSettings));
   if(job.status==='needs_bili_login')box.append(button('登录B站',async()=>openBiliLogin()));
@@ -584,6 +628,10 @@ function renderRecovery(box,job){
     return;
   }
   const retry=retryLabel(job);
+  if(job.status==='execution_budget_reached'){
+    box.append(button('调整范围和试卷要求',async()=>{await api('/api/course/edit-settings',{id:job.id});await jobs(true)}));
+    return;
+  }
   const resume=button(retry,async()=>{await api('/api/course/resume',{id:job.id});await jobs(true)},true);
   if(job.status==='needs_manual_verification'){resume.dataset.verificationResume='';resume.disabled=isNormalChrome()&&loginWindowState!=='ready'}
   box.append(resume);

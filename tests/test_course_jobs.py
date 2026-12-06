@@ -83,6 +83,30 @@ class JobsTests(unittest.TestCase):
             self.assertEqual(m.store.get(job['id'])['status'],'needs_manual_verification')
             self.assertEqual(saved.read_bytes(),before)
 
+    def test_explicit_login_expiration_is_not_rewritten_as_a_captcha_wait(self):
+        from awe.course_dom import DOMContext
+        from contextlib import contextmanager
+        from unittest.mock import Mock
+        class LoggedOutBank(Bank):
+            def search(self,*args):
+                error=NeedAction('needs_login','官网明确提示未登录，不能查看答案')
+                error.login_required=True
+                raise error
+        transport=Mock();transport.command.return_value={'id':12}
+        context=DOMContext(Mock(),task_id='pipeline',transport=transport);context.new_page()
+        @contextmanager
+        def browser():
+            try:yield context
+            finally:context.close()
+        with patch('awe.course_dom.config.HOME',self.root):
+            context.checkpoint=self.root/'private'/'task-pipeline.json'
+            m=self.manager(browser_factory=browser,bank_factory=LoggedOutBank)
+            job=m.create(REQUEST,background=False)
+            self.assertEqual(job['status'],'needs_login',job)
+            self.assertNotIn(job['id'],m.verification_monitor.pending)
+            self.assertTrue(context.checkpoint.is_file())
+            self.assertNotIn('close',[call.args[0] for call in transport.command.call_args_list])
+
     def test_assistant_verification_automatically_resumes_pipeline_and_reuses_materials(self):
         from awe.course_dom import DOMContext
         from awe.course_verification import VerificationMonitor

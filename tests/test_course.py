@@ -7,6 +7,36 @@ from pathlib import Path
 
 
 class CourseTests(unittest.TestCase):
+    def test_empty_lease_is_exclusive_without_initialization_writes(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        core=self.module('course_core')
+        with tempfile.TemporaryDirectory() as raw:
+            path=Path(raw)/'empty.lock';first=core.acquire_lease(path)
+            self.assertIsNotNone(first);original_stat=Path.stat
+            def stale_stat(target,*args,**kwargs):
+                return SimpleNamespace(st_size=0) if target==path else original_stat(target,*args,**kwargs)
+            try:
+                with patch.object(Path,'stat',stale_stat):self.assertIsNone(core.acquire_lease(path))
+            finally:first.close()
+            self.assertEqual(path.stat().st_size,0)
+            second=core.acquire_lease(path)
+            self.assertIsNotNone(second);second.close()
+
+    def test_simultaneous_first_lease_claims_have_exactly_one_owner(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        core=self.module('course_core');start=threading.Barrier(8);attempted=threading.Barrier(8)
+        with tempfile.TemporaryDirectory() as raw:
+            path=Path(raw)/'new.lock'
+            def claim(_):
+                start.wait(timeout=3);lease=core.acquire_lease(path)
+                try:attempted.wait(timeout=3);return lease is not None
+                finally:
+                    if lease:lease.close()
+            with ThreadPoolExecutor(max_workers=8) as pool:owners=list(pool.map(claim,range(8)))
+            self.assertEqual(sum(owners),1);self.assertEqual(path.stat().st_size,0)
+
     def test_math_only_answer_image_keeps_source_evidence_without_fabricating_ocr_text(self):
         from PIL import Image,ImageDraw
         from unittest.mock import Mock

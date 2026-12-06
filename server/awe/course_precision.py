@@ -9,6 +9,7 @@ from .course_resume import fingerprint
 
 VERSION=1
 POLICY='允许换情境、换问法，所需知识和方法必须已教过'
+FIT_POLICY_VERSION=2
 
 
 def validate_paper_audit(value,questions):
@@ -255,8 +256,35 @@ def validate_fit(value,question,blueprint):
     if any(normalized(excluded) in normalized(method_names[key]) for excluded in blueprint['excluded_methods'] for key in methods):raise ValueError('题目使用了明确排除的方法')
     if value.get('unlearned_methods')!=[] or value.get('out_of_scope_topics')!=[]:raise ValueError('题目含未教方法或超出课程范围的内容')
     alignment=value.get('alignment_mode','direct')
-    if alignment not in ('direct','one_official_path'):raise ValueError('解法匹配方式无效')
+    if alignment not in ('direct','one_official_path','taught_path'):raise ValueError('解法匹配方式无效')
     chosen_path=[]
+    taught_path=[];solved_answer=None
+    if alignment=='taught_path':
+        if value.get('covers_all_parts') is not True or value.get('official_answer_consistent') is not True:
+            raise ValueError('课堂方法必须完整作答并与官方答案一致')
+        raw_path=value.get('taught_solution_path')
+        if not isinstance(raw_path,list) or not 1<=len(raw_path)<=8:raise ValueError('须列出1到8步课堂方法论证')
+        taught={goal['id'] for goal in blueprint['objectives']};used=set()
+        for index,step in enumerate(raw_path,1):
+            if not isinstance(step,dict):raise ValueError('课堂方法步骤结构无效')
+            method_ids=strings(step.get('method_ids',[]),24,label='课堂步骤的方法编号')
+            objective_ids=strings(step.get('objective_ids',[]),12,label='课堂步骤的目标编号')
+            if not method_ids and not objective_ids:raise ValueError('每步课堂论证须引用已教目标或方法')
+            if set(method_ids)-set(methods) or set(objective_ids)-taught:raise ValueError('课堂论证使用了未知目标或方法')
+            used.update(method_ids)
+            taught_path.append({'step':text(step.get('step'),350,f'课堂论证第{index}步'),
+                'method_ids':method_ids,'objective_ids':objective_ids})
+        if used!=set(methods):raise ValueError('课堂论证没有覆盖声明的全部方法')
+        solved_answer=text(value.get('solved_answer'),200,'课堂方法所得答案')
+        official_answer=text(value.get('official_answer'),200,'官网答案')
+        if normalized(solved_answer)!=normalized(official_answer):raise ValueError('课堂方法答案与官网答案不一致')
+        if question.get('type') in ('单选题','多选题'):
+            prefix=re.split(r'详解|解析|分析',question.get('answer_text',''),maxsplit=1)[0]
+            match=re.search(r'答案[:：\[\]【】（(Nn〇○]*([A-D]+)(?![A-D])',re.sub(r'\s+','',prefix),re.I)
+            if not match or ''.join(sorted(set(re.sub(r'[^A-D]','',solved_answer.upper()))))!=''.join(sorted(set(match[1].upper()))):
+                raise ValueError('课堂方法的选项答案无法与本题官网答案逐项核对')
+        elif normalized(official_answer) not in normalized(question.get('answer_text','')):
+            raise ValueError('课堂方法所核对的答案不在本题官方原文中')
     if alignment=='one_official_path':
         if value.get('covers_all_parts') is not True:raise ValueError('所选官方解法必须覆盖整题全部小问')
         raw_path=value.get('official_solution_path')
@@ -296,6 +324,9 @@ def validate_fit(value,question,blueprint):
         'answer_evidence':quote,'estimated_minutes':estimate,'duplicate_key':text(value.get('duplicate_key'),160),
         'unlearned_methods':[],'out_of_scope_topics':[],**({'answer_evidence_ids':evidence_ids} if evidence_ids is not None else {}),
         **({'alignment_mode':alignment} if 'alignment_mode' in value else {}),
+        **({'taught_solution_path':taught_path,'covers_all_parts':True,'official_answer_consistent':True,
+            'solved_answer':solved_answer,'official_answer':value['official_answer'],
+            'solution_notice':'程序生成的课堂方法适配论证，不是官网解析；原题与官方答案保持原样'} if taught_path else {}),
         **({'official_solution_path':chosen_path,'covers_all_parts':True} if chosen_path else {})}
 
 

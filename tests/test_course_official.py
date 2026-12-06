@@ -128,6 +128,35 @@ class OfficialTests(unittest.TestCase):
                 self.assertEqual(paper.page.locator('#isNo').get_attribute('checked'),'')
             finally:browser.close()
 
+    def test_solution_checkbox_waits_for_handler_and_uses_component_selection(self):
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as engine:
+            browser=engine.chromium.launch(channel='chrome',headless=True)
+            try:
+                paper=course_official.OfficialPaper(browser.new_context(),lambda message:None)
+                paper.page.set_content('''<div class="tk-checkbox"><input hidden type="checkbox" id="downParse"><label for="downParse">解析</label></div>
+                <script>const input=document.querySelector('input'); input.checked=true;
+                document.querySelector('label').onclick=e=>e.preventDefault();
+                setTimeout(()=>document.querySelector('label').onclick=e=>{
+                  e.preventDefault();input.setAttribute('checked','');
+                },400);</script>''')
+                paper.select_download_checkbox(paper.page,'downParse',True)
+                self.assertIsNotNone(paper.page.locator('#downParse').get_attribute('checked'))
+                paper.page.set_content('''<input type="checkbox" id="downParse"><label for="downParse">解析</label>''')
+                paper.select_download_checkbox(paper.page,'downParse',True)
+                self.assertTrue(paper.page.locator('#downParse').is_checked())
+            finally:browser.close()
+
+    def test_download_reports_specific_missing_solution_error(self):
+        from unittest.mock import Mock
+        from awe.course_core import NeedAction
+        paper=course_official.OfficialPaper(Mock(),lambda message:None)
+        paper.preserve=Mock()
+        paper._download=Mock(side_effect=ValueError('官网教师版缺少完整官方答案和解析'))
+        with self.assertRaises(NeedAction) as error:paper.download([],None,'title',True,self.root/'teacher.docx')
+        self.assertIn('缺少完整官方答案和解析',str(error.exception))
+        paper.preserve.assert_called_once()
+
     def test_paid_download_is_blocked_before_request(self):
         from awe.course_core import NeedAction
         with self.assertRaises(NeedAction) as caught:self.browser_download(False)

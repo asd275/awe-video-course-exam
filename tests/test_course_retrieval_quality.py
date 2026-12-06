@@ -90,6 +90,29 @@ class RetrievalQualityTests(unittest.TestCase):
         self.assertEqual(value['answer_evidence'],Q['answer_text'])
         self.assertEqual(len(value['official_solution_path']),1)
 
+    def test_taught_path_can_differ_from_official_method_but_must_match_answer_and_known_evidence(self):
+        question={**Q,'type':'单选题','answer_text':'答案 A 详解 官网采用另一种方法得到正确选项。'}
+        value={k:v for k,v in copy.deepcopy(FIT).items() if k!='answer_evidence'}
+        value.update(alignment_mode='taught_path',covers_all_parts=True,official_answer_consistent=True,
+            solved_answer='A',official_answer='A',answer_evidence_ids=[answer_catalog(question)[0]['id']],
+            taught_solution_path=[{'step':'根据本题可读条件，用已教方法完成判断得到A，与官方答案一致',
+                'method_ids':['m1'],'objective_ids':['o1']}])
+        fit=validate_fit(value,question,BLUEPRINT)
+        self.assertEqual(validate_fit(fit,question,BLUEPRINT),fit)
+        self.assertIn('不是官网解析',fit['solution_notice'])
+        decorated={**question,'answer_text':'答案 NA E 详解 官网采用另一种方法得到正确选项。'}
+        self.assertTrue(validate_fit(value,decorated,BLUEPRINT)['eligible'])
+        for change in ('answer','official_answer','partial','unknown_method','unknown_goal','no_path','no_confirmation'):
+            bad=copy.deepcopy(value)
+            if change=='answer':bad['solved_answer']='B'
+            if change=='official_answer':bad.update(solved_answer='B',official_answer='B')
+            if change=='partial':bad['covers_all_parts']=False
+            if change=='unknown_method':bad['taught_solution_path'][0]['method_ids']=['not-taught']
+            if change=='unknown_goal':bad['taught_solution_path'][0]['objective_ids']=['unknown']
+            if change=='no_path':bad['taught_solution_path']=[]
+            if change=='no_confirmation':bad['official_answer_consistent']=False
+            with self.subTest(change=change),self.assertRaises(ValueError):validate_fit(bad,question,BLUEPRINT)
+
     def test_official_path_cannot_hide_unlearned_steps_or_partial_solution(self):
         for change in ('partial','unknown_method','other_question','missing_method','unknown_objective','no_path'):
             value=self.official_path_fit();step=value['official_solution_path'][0]

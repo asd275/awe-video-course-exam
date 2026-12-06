@@ -16,6 +16,12 @@ from .course_bank import ORIGIN,check_browser_access
 from .course_resume import fingerprint
 
 
+def transient_export_error(message):
+    error=NeedAction('official_export_failed',message)
+    error.retryable=True
+    return error
+
+
 def validate_paper_ids(actual,expected):
     actual=list(map(str,actual));expected=list(map(str,expected))
     if len(actual)!=len(expected) or len(set(actual))!=len(actual) or set(actual)!=set(expected):
@@ -99,15 +105,19 @@ def paper_title(analysis,request):
     return f"{str(analysis.get('title') or '课程')[:60]}专项训练（{request.difficulty}，{request.count}题{timing}）"
 
 
+def download_key(questions,analysis,request):
+    context={'request':request_dict(request),'title':paper_title(analysis,request),'questions':questions}
+    if request.reference_ids:context['references_key']=analysis.get('references_key','')
+    if analysis.get('precision_key'):context['precision_key']=analysis['precision_key']
+    return fingerprint(context)
+
+
 class DownloadMemo:
     def __init__(self,questions,analysis,request,directory):
         self.questions=questions;self.request=request;self.directory=Path(directory)
         self.title=paper_title(analysis,request)
         self.precision_key=analysis.get('precision_key','')
-        context={'request':request_dict(request),'title':self.title,'questions':questions}
-        if request.reference_ids:context['references_key']=analysis.get('references_key','')
-        if analysis.get('precision_key'):context['precision_key']=analysis['precision_key']
-        self.key=fingerprint(context)
+        self.key=download_key(questions,analysis,request)
         self.cache=config.HOME/'private'/'official-downloads'/self.directory.name
         self.cache.mkdir(parents=True,exist_ok=True)
         self.path=self.cache/'下载进度.json'
@@ -399,10 +409,10 @@ class OfficialPaper:
             raise
         except (BrowserTimeout,TimeoutError):
             self.check_access(self.page);self.preserve()
-            raise NeedAction('official_export_failed','官网下载弹窗或选项尚未加载完成，已保留官网页面和选题；请继续原任务重试下载，无需重新找题') from None
-        except ValueError:
+            raise transient_export_error('官网下载弹窗或选项尚未加载完成，已保留官网页面和选题；可从断点恢复下载，无需重新找题') from None
+        except ValueError as error:
             self.preserve()
-            raise NeedAction('official_export_failed','官网文档或试题篮完整性校验未通过，已阻止发布并保留选题；请继续原任务重试下载') from None
+            raise NeedAction('official_export_failed',str(error)+'；已阻止发布并保留选题，请继续原任务重试下载') from None
     def wait_free_download(self,button,timeout=15):
         # 官网先渲染价格，再异步读取会员权益。不能把初始价格当最终权益。
         end=time.monotonic()+timeout
@@ -431,6 +441,21 @@ class OfficialPaper:
             (label if label.count() else parent).click()
             self.progress('正在确认官网下载选项；可停止并保留选题')
             time.sleep(.25)
+    def select_download_checkbox(self,frame,key,wanted,timeout=15):
+        control=frame.locator('#'+key)
+        end=time.monotonic()+timeout
+        while True:
+            # The site's styled inputs can retain a dirty native checked
+            # property while the component changes the checked attribute.
+            classes=control.locator('..').get_attribute('class') or ''
+            custom=not control.is_visible() and any('checkbox' in item for item in classes.split())
+            selected=control.get_attribute('checked') is not None if custom else control.is_checked()
+            if selected==wanted:return
+            if time.monotonic()>=end:
+                raise NeedAction('official_export_failed','官网尚未确认'+('包含解题解析' if key=='downParse' else '下载复选项')+'，已保留下载窗口')
+            frame.locator(f'label[for="{key}"]').click()
+            self.progress('正在确认官网下载复选项；可停止并保留选题')
+            time.sleep(.25)
     def _download(self,questions,request,title,teacher,path,on_download=None):
         page=self.page
         validate_paper_ids(self.paper_ids(page),[q['id'] for q in questions])
@@ -448,9 +473,6 @@ class OfficialPaper:
             raise NeedAction('official_export_failed','官网下载窗口中的试卷标题未填写成功，已保留选题，请重试下载')
         for key in ('normal' if teacher else 'student','isNo','isShowOrigin-quesanwser' if teacher else 'notShowOrigin'):
             self.select_download_radio(frame,key)
-        for key,wanted in ((('downParse',True),('downExplainQrCode',False)) if teacher else ()):
-            control=frame.locator('#'+key)
-            if control.is_checked()!=wanted:frame.locator(f'label[for="{key}"]').click()
         purpose=frame.locator('#tag3')
         if not purpose.is_checked():frame.locator('label[for="tag3"]').click()
         for name,value in (('papersize','A4'),('docversion','docx')):
@@ -461,6 +483,11 @@ class OfficialPaper:
         mode='normal' if teacher else 'student'
         if 'radio--checked' not in (frame.locator('#'+mode).locator('..').get_attribute('class') or ''):
             raise ValueError('官网未确认答案显示方式，已阻止下载')
+        if teacher:
+            # Confirm solutions last, after membership and other form options
+            # have settled; never infer success from a single label click.
+            self.select_download_checkbox(frame,'downExplainQrCode',False)
+            self.select_download_checkbox(frame,'downParse',True)
         try:
             self.progress('官网下载设置已确认，正在等待浏览器保存'+('教师版' if teacher else '学生卷'))
             with page.expect_download(timeout=90000) as event:button.click()
@@ -472,7 +499,7 @@ class OfficialPaper:
         except NeedAction:raise
         except Exception:
             self.check_access(page)
-            raise NeedAction('official_export_failed','官网未完成Word下载，已保留课程和选题；请检查官网后继续本作业') from None
+            raise transient_export_error('官网未完成Word下载，已保留课程和选题，可从下载断点恢复') from None
         validate_download(temporary,request.count,teacher)
         temporary.replace(path)
         paper_id=parse_qs(urlsplit(frame.url).query).get('paperId',['0'])[0]
@@ -499,7 +526,7 @@ def export_official_paper(context,questions,analysis,request,directory,progress=
     except (BrowserTimeout,TimeoutError):
         browser.check_access(browser.page)
         browser.preserve()
-        raise NeedAction('official_export_failed','官网组卷操作等待超时，已保留课程与选题；请检查官网页面是否需要登录、安全验证或等待加载，然后继续此作业') from None
+        raise transient_export_error('官网组卷操作等待超时，已保留课程与选题，可从断点恢复') from None
     memo.set_order(ids)
     title=memo.title
     directory=Path(directory);directory.mkdir(parents=True,exist_ok=True)

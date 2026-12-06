@@ -17,6 +17,18 @@ from test_course_precision_jobs import PrecisionModel, PrecisionBank
 
 
 class GuidedWorkflowTests(unittest.TestCase):
+    def test_continue_is_rejected_when_no_observed_pages_remain(self):
+        from awe.course_search import CATALOG_PAGINATION_VERSION
+        job=self.empty_search()
+        job=self.manager.store.update(job['id'],search_availability={'has_more':False,'remaining_routes':0,
+            'reason':'已映射入口没有剩余分页','pagination_version':CATALOG_PAGINATION_VERSION})
+        state=search_state(job);self.assertFalse(state['can_continue'])
+        before=self.bank.search_page.call_count;rounds=job['search_rounds_completed']
+        with self.assertRaisesRegex(ValueError,'没有剩余分页'):
+            choose_search(self.manager,job['id'],'continue',state['revision'],False)
+        self.assertEqual(self.bank.search_page.call_count,before)
+        self.assertEqual(self.manager.store.get(job['id'])['search_rounds_completed'],rounds)
+
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.root=Path(self.temp.name)
         self.model=PrecisionModel()
@@ -170,7 +182,7 @@ class GuidedWorkflowTests(unittest.TestCase):
         self.assertEqual(self.extractor.call_count,1);self.assertEqual(self.model.analyze.call_count,1)
 
     def empty_search(self):
-        self.bank.search_page=Mock(return_value={'questions':[],'next_url':None})
+        self.bank.search_page=Mock(return_value={'questions':[],'next_url':'https://zujuan.xkw.com/gzwl/zsd42421/d2p2/'})
         return self.approve(self.settings(self.create()))
 
     def test_shortage_waits_after_one_round_and_generic_resume_cannot_bypass_choice(self):
@@ -267,6 +279,45 @@ class GuidedWorkflowTests(unittest.TestCase):
         self.assertEqual(result['generated_count'],1)
         self.assertEqual(result['precision_report']['existing_generation']['requested_count'],2)
         self.assertEqual(result['precision_report']['existing_generation']['coverage_changes'][0]['actual'],1)
+
+    def test_full_count_generation_rejection_keeps_total_and_resumes_accepted_allocation(self):
+        from test_course_jobs import QUESTION
+        from test_course_precision import FIT
+        def plan(*args):
+            value=copy.deepcopy(BLUEPRINT);second=copy.deepcopy(value['objectives'][0])
+            second.update(id='o2',title='第二考点');second['methods'][0]['id']='m2'
+            value['objectives'].append(second);return value
+        self.model.blueprint=Mock(side_effect=plan)
+        self.model.assess_questions=Mock(side_effect=lambda blueprint,questions,*args:[
+            {**FIT,'id':q['id'],'duplicate_key':'独立情境'+q['id']} for q in questions])
+        self.bank.search_page=Mock(return_value={'questions':[
+            {**QUESTION,'id':key,'url':f'https://zujuan.xkw.com/13q{key}.html','body_html':f'<p>不同题干{key}</p>'}
+            for key in ('12','13')],'next_url':'https://zujuan.xkw.com/gzwl/zsd42421/d2p2/'})
+        job=self.settings(self.create(),count=2)
+        job=self.manager.approve_blueprint(job['id'],{'objectives':[
+            {'id':key,'target_count':1,'question_types':['单选题'],'focus':'方向判断'} for key in ('o1','o2')]},job['blueprint_key'],False)
+        self.assertEqual(job['status'],'needs_search_decision',job)
+        before=self.bank.search_page.call_count
+        offer=existing_plan(job,self.manager.store.directory(job['id']))
+        self.assertEqual(offer['count'],2)
+        self.assertEqual([x['target_count'] for x in offer['blueprint']['objectives']],[2,0])
+        self.assertEqual(len(offer['coverage_changes']),2)
+        self.model.audit_paper=Mock(return_value={'approved':False,'feedback':'题12存在重复，补齐原总题数',
+            'duplicate_ids':['12'],'out_of_scope_ids':[],'incomplete_ids':[]})
+        result=self.generate_existing(job)
+        self.assertEqual(result['status'],'needs_search_decision',result)
+        self.assertEqual(result['request']['count'],2)
+        self.assertEqual(result['accepted_primary_allocation'],{'o1':2,'o2':0})
+        self.assertIsNone(result['existing_generation']);self.exporter.assert_not_called()
+        self.assertEqual(result['precision_progress']['eligible'],1)
+        self.bank.search_page=Mock(return_value={'questions':[
+            {**QUESTION,'id':'14','url':'https://zujuan.xkw.com/13q14.html','body_html':'<p>全新情境14</p>'}],'next_url':None})
+        self.model.audit_paper=Mock(return_value={'approved':True,'feedback':'补齐后符合要求',
+            'duplicate_ids':[],'out_of_scope_ids':[],'incomplete_ids':[]})
+        result=choose_search(self.manager,job['id'],'continue',search_state(result)['revision'],False)
+        self.assertEqual(result['status'],'completed',result)
+        self.assertEqual(set(result['precision_report']['selected_ids']),{'13','14'})
+        self.assertEqual(self.exporter.call_args.args[3].count,2)
 
     def test_generation_can_redistribute_existing_questions_while_preserving_total(self):
         from test_course_jobs import QUESTION

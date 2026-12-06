@@ -8,7 +8,8 @@ from .course_resume import fingerprint
 
 ORIGIN='https://zujuan.xkw.com'
 CATALOG_VERSION=2
-SEARCH_VERSION=4
+SEARCH_VERSION=5
+CATALOG_PAGINATION_VERSION=2
 
 
 def catalog_identity(url):
@@ -38,13 +39,59 @@ def parse_catalog(html,prefix):
 
 
 def next_catalog_page(html,base):
-    identity=catalog_identity(base)
+    return catalog_pagination(html,base)['next_url']
+
+
+def catalog_page_identity(url):
+    identity=catalog_identity(url)
     if not identity:return None
-    for anchor in BeautifulSoup(html,'html.parser').select('a[href]'):
-        if anchor.get_text(strip=True) not in ('下一页','下页','>','›','»'):continue
-        url=urljoin(ORIGIN,anchor['href'])
-        if url!=base and catalog_identity(url)==identity:return url
-    return None
+    path=urlsplit(url).path
+    match=re.match(r'/(?:gz|cz)[a-z]{2}/(?:zsd|zj|jtff)\d+',path)
+    suffix=path[match.end():].strip('/')
+    if suffix and not re.fullmatch(r'(?:[a-z]\d+)+',suffix):return None
+    flags=re.findall(r'([a-z])(\d+)',suffix)
+    if len({key for key,_ in flags})!=len(flags):return None
+    page=int(dict(flags).get('p','1'))
+    return identity,tuple(sorted((key,value) for key,value in flags if key!='p')),page
+
+
+def catalog_pagination(html,base):
+    current=catalog_page_identity(base)
+    result={'known':False,'next_url':None,'current_page':current[2] if current else 1,'version':CATALOG_PAGINATION_VERSION}
+    if not current:return result
+    soup=BeautifulSoup(html,'html.parser');numbers=[];has_next=False
+    for node in soup.select('a[href],a[data-href]'):
+        classes=node.get('class',[])
+        if node.has_attr('hidden') or any('disabled' in name for name in classes) or node.get('aria-disabled')=='true':continue
+        label=node.get_text(strip=True);number=node.get('data-num') or (label if label.isdigit() else None)
+        if number and str(number).isdigit() and ('pager-item' in classes or node.find_parent(class_=re.compile(r'pager|pagination'))):numbers.append(int(number))
+        next_control=(label in ('下一页','下页','>','›','»') or node.get('title')=='下一页' or node.get('aria-label')=='下一页'
+            or node.get('data-type')=='nextPage' or any('next' in name.lower() for name in classes))
+        candidate=urljoin(base,node.get('data-href') or node.get('href',''))
+        target=catalog_page_identity(candidate)
+        if target and target[:2]==current[:2] and target[2]==current[2]+1:
+            result.update(known=True,next_url=candidate);return result
+        if next_control or (number and str(number).isdigit() and int(number)>current[2]):has_next=True
+    result['known']=bool(numbers) and not has_next
+    return result
+
+
+def recover_catalog_pagination(pages):
+    """Recheck observed pages whose old parser could not establish route end."""
+    recovered=[]
+    for key,record in list(pages.items()):
+        if record.get('pagination_version',0)>=CATALOG_PAGINATION_VERSION:continue
+        if record.get('strategy_version')!=SEARCH_VERSION or record.get('next_url') or record.get('route_exhausted'):continue
+        target=record.get('page_url') or record.get('request_url')
+        if not catalog_identity(target or ''):continue
+        route_id=key.rsplit(':',1)[0]
+        record.update(unread=True,complete=False,exhausted=False,pagination_recheck=True)
+        recovered.append(route_id)
+    for key,record in list(pages.items()):
+        if key.rsplit(':',1)[0] not in recovered:continue
+        if record.get('route_exhausted') and not record.get('page_url') and not record.get('request_url') and not record.get('ids'):
+            pages.pop(key)
+    return list(dict.fromkeys(recovered))
 
 
 def keyword_page_identity(url):

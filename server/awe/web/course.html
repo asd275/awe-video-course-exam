@@ -68,6 +68,8 @@ __AWE_ICONS__
 <div class="settings-dialog-body"><p class="small">配置供后续任务共用；修改后点击“保存并测试”生效。</p><form id="model-form"><label for="base">服务地址</label><input id="base" type="url" value="https://api.deepseek.com" required>
 <label for="model">模型标识</label><input id="model" value="deepseek-flash" required list="models"><datalist id="models"></datalist>
 <label for="key">API密钥</label><input id="key" type="password" autocomplete="new-password" placeholder="已存密钥不回显，留空保留">
+<label for="review-workers">核验并发</label><select id="review-workers" aria-describedby="review-workers-help"><option value="1">1 路</option><option value="2" selected>2 路（默认）</option><option value="3">3 路</option><option value="4">4 路</option></select>
+<p id="review-workers-help" class="small">供下次启动或继续的任务使用。服务内模型请求共用上限，遇限流或超时自动降低并发；官网访问频率保持不变。</p>
 <p id="key-state" class="small">正在读取配置…</p><button type="submit">保存并测试</button><button id="clear-key" class="secondary" type="button">清除密钥</button>
 <p id="model-note" class="note" role="status"></p></form></div></dialog>
 <dialog id="bili-panel" class="settings-dialog" aria-labelledby="bili-settings-title">

@@ -168,6 +168,9 @@ def verification_state(identity):
     try:
         def read(operation,selector):return value.command('dom',{'task':identity,'tab':tab['id'],'operation':operation,'data':{'steps':[{'kind':'css','value':selector}]}},timeout=10)
         text=read('text','body')
+        from .course_bank import login_refusal,sms_verification_required,SMS_CODE_SELECTOR
+        result['sms_verification_required']=sms_verification_required(text,read('count',SMS_CODE_SELECTOR)) if isinstance(text,str) and re.search(r'(?:手机|短信)验证码',text) else False
+        result['login_required']=(login_refusal(text) if isinstance(text,str) else False) or result['sms_verification_required'] or not result['bank_page']
         words=['请完成安全验证','拖动滑块','访问过于频繁','请进行验证','请完成验证','人机验证','安全校验未完成','点击完成验证']
         result['verification_signals']=[word for word in words if isinstance(text,str) and word in text]
         result['visible_verification']=read('count','iframe[title*="验证"]:visible,iframe[src*="/captcha"]:visible,iframe[src*="geetest"]:visible,.geetest_panel:visible,.geetest_wind:visible,.yidun_panel:visible,.yidun_popup:visible')

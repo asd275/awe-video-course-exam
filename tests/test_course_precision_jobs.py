@@ -13,6 +13,8 @@ class PrecisionModel:
     def probe(self):return {}
     def analyze(self,*args,**kwargs):return {'title':'精准组卷离线测试','prefix':'gzwl','stage':'高中','subject':'物理','topics':['动量定理'],'keywords':['动量定理']}
     def blueprint(self,*args):self.calls['plan']+=1;return copy.deepcopy(BLUEPRINT)
+    def plan_retrieval(self,plan,analysis,options,feedback=''):
+        return {'targets':[{'objective_id':g['id'],'node_ids':[row['node_id'] for row in options[:3]],'reason':'离线替身映射真实目录节点'} for g in plan['objectives'] if g['target_count']]}
     def assess_questions(self,plan,questions,*args):
         self.calls['assess'] += [q['id'] for q in questions]
         return [{**FIT,'id':q['id']} for q in questions]
@@ -25,9 +27,10 @@ class PrecisionModel:
 class PrecisionBank:
     def __init__(self,*args):self.pages=[]
     def catalog(self,analysis):return {'entries':[{'name':'动量定理','url':'https://zujuan.xkw.com/gzwl/zsd42421/','kind':'知识点'}],'warnings':[]}
+    def guidance(self):return {'version':2,'documents':[],'source':'offline_fixture'}
     def search_page(self,route,difficulty,number=1,url=None):
         self.pages.append((route['objective_id'],number))
-        return {'questions':[dict(QUESTION)],'next_url':None}
+        return {'questions':[dict(QUESTION)],'next_url':route['url'].rstrip('/')+'/d2p2/' if number==1 else None}
     def snapshot(self,q,*args):return {**q,'answer_verified':False}
     def describe(self,qs,*args):return qs
     def materialize(self,q,*args):return {**q,'answer_verified':True}
@@ -35,6 +38,103 @@ class PrecisionBank:
 
 
 class PrecisionJobsTests(unittest.TestCase):
+    def test_unmatched_official_node_stops_before_search_without_keyword_fallback(self):
+        model=PrecisionModel();model.plan_retrieval=Mock(return_value={'targets':[
+            {'objective_id':'o1','matched':False,'node_ids':[],'reason':'真实目录没有合适的课内节点'}]})
+        manager=self.manager(model=model);result=manager.create(REQUEST,False)
+        self.assertEqual(result['status'],'needs_catalog_mapping',result)
+        self.assertFalse(self.bank.pages);self.assertTrue(result['retrieval_report']['mapping_gaps'])
+        self.assertEqual(result['retrieval_report']['routes'],[])
+
+    def test_pipeline_maps_only_active_goals_and_never_plans_stem_keywords(self):
+        class HybridModel(PrecisionModel):
+            def __init__(self):super().__init__();self.inputs=[]
+            def plan_retrieval(self,plan,analysis,options,feedback):
+                self.inputs.append(('directory',[g['id'] for g in plan['objectives']]))
+                return {'targets':[{'objective_id':g['id'],'node_ids':[options[0]['node_id']],'reason':'对应真实应用分类'} for g in plan['objectives']]}
+            def plan_stem_retrieval(self,plan,analysis,examples,feedback):
+                raise AssertionError('不得生成题干关键词')
+        model=HybridModel();manager=self.manager(model=model)
+        result=manager.create(REQUEST,False)
+        self.assertEqual(result['status'],'completed',result)
+        self.assertEqual(result['retrieval_report']['mapping_mode'],'official_nodes_only')
+        routes=result['retrieval_report']['routes']
+        self.assertEqual({x['query_basis'] for x in routes},{'官方分类'})
+        self.assertTrue(all(x['kind']!='关键词' for x in routes))
+        self.assertTrue(all(ids==['o1'] for _,ids in model.inputs))
+
+    def test_two_question_model_saves_first_pair_before_later_image_failure(self):
+        class PairModel(PrecisionModel):
+            review_batch_size=2
+            def blueprint(self,*args):
+                value=copy.deepcopy(BLUEPRINT);value['objectives'][0]['target_count']=4;return value
+            def assess_questions(self,plan,questions,*args):
+                return [{**x,'duplicate_key':'不同情境'+x['id']} for x in super().assess_questions(plan,questions,*args)]
+        class PairBank(PrecisionBank):
+            def __init__(self):super().__init__();self.failed=False
+            def search_page(self,*args):
+                self.pages.append('source')
+                return {'questions':[{**QUESTION,'id':str(n),'body_html':f'<p>不同题干{n}</p>',
+                    'url':f'https://zujuan.xkw.com/13q{n}.html'} for n in range(12,16)],'next_url':None}
+            def materialize(self,question,*args):
+                if question['id']=='14' and not self.failed:
+                    self.failed=True;raise NeedAction('needs_network','第三题原图临时失败')
+                return super().materialize(question,*args)
+        model=PairModel();bank=PairBank();manager=self.manager(model=model,bank=bank)
+        job=manager.create({**REQUEST,'count':4,'minutes':20},False)
+        self.assertEqual(job['status'],'needs_network',job);self.assertEqual(model.calls['assess'],['12','13'])
+        resumed=manager.resume(job['id'],False)
+        self.assertEqual(resumed['status'],'completed',resumed)
+        self.assertEqual(model.calls['assess'],['12','13','14','15'])
+
+    def test_semantic_catalog_mapping_is_used_cached_and_invalid_nodes_block_search(self):
+        class SemanticModel(PrecisionModel):
+            def __init__(self):super().__init__();self.mapping_calls=0;self.invalid=False
+            def plan_retrieval(self,plan,analysis,options,feedback):
+                self.mapping_calls+=1
+                return {'targets':[{'objective_id':goal['id'],'node_ids':['unlisted' if self.invalid else options[0]['node_id']],
+                    'reason':'对应课程中已教动量定理的官方分类'} for goal in plan['objectives'] if goal['target_count']]}
+        model=SemanticModel();manager=self.manager(model=model)
+        result=manager.create(REQUEST,False)
+        self.assertEqual(result['status'],'completed',result);self.assertEqual(model.mapping_calls,1)
+        report=result['retrieval_report'];self.assertEqual(report['mapping_mode'],'official_nodes_only')
+        self.assertTrue(report['official_guidance']);self.assertIn('mapping_reason',report['routes'][0])
+        self.reset_final_and_reviews(manager,result['id'])
+        resumed=manager.resume(result['id'],False)
+        self.assertEqual(resumed['status'],'completed',resumed);self.assertEqual(model.mapping_calls,1)
+        bad=SemanticModel();bad.invalid=True;other=self.manager(model=bad)
+        failed=other.create(REQUEST,False)
+        self.assertEqual(failed['status'],'selection_invalid',failed)
+        self.assertEqual(bad.mapping_calls,2);self.assertEqual(self.bank.pages,[])
+
+    def test_blocked_answer_images_are_invalidated_together_and_retry_reads_new_source(self):
+        import hashlib
+        from PIL import Image
+        path=self.root/'denial.png';Image.new('RGB',(30,10),'white').save(path)
+        digest=hashlib.sha256(path.read_bytes()).hexdigest()
+        class BlockedBank(PrecisionBank):
+            def __init__(self):super().__init__();self.blocked=True
+            def search_page(self,*args):
+                self.pages.append('source')
+                return {'questions':[{**QUESTION,'id':key,'answer_html':'<div><img src="media/denial.png"></div>',
+                    'media':{'media/denial.png':str(path)}} for key in ('12','13')],'next_url':None}
+            def describe(self,questions,*args):
+                if self.blocked:
+                    error=NeedAction('needs_network','官网返回访问过于频繁提示')
+                    error.source_blocked=True;error.source_sha256=digest;raise error
+                return questions
+        bank=BlockedBank();model=PrecisionModel();manager=self.manager(model=model,bank=bank)
+        first=manager.create(REQUEST,False)
+        self.assertEqual(first['status'],'needs_network',first)
+        self.assertEqual(first['source_read_issue']['affected_candidates'],2)
+        self.assertEqual(model.calls['assess'],[])
+        root=manager.store.directory(first['id'])/'precision/stages'
+        self.assertEqual(json.loads((root/'候选原题.json').read_text('utf-8'))['data'],{})
+        self.assertEqual(json.loads((root/'原题核验.json').read_text('utf-8'))['data'],{})
+        bank.blocked=False;result=manager.resume(first['id'],False)
+        self.assertEqual(result['status'],'completed',result)
+        self.assertGreaterEqual(len(bank.pages),2)
+
     def test_small_batch_can_finish_with_full_audit_before_remaining_routes(self):
         class BatchBank(PrecisionBank):
             def search_page(self,route,*args):
@@ -126,7 +226,7 @@ class PrecisionJobsTests(unittest.TestCase):
         self.assertEqual(result['precision_report']['selected_ids'],['13'])
         self.assertTrue(result['precision_report']['paper_audit']['approved'])
 
-    def test_same_official_keyword_page_is_shared_without_repeating_search_or_snapshot(self):
+    def test_same_official_node_page_is_shared_without_repeating_search_or_snapshot(self):
         from unittest.mock import patch
         class CachedBank(PrecisionBank):
             supports_bounded_search=True
@@ -134,10 +234,10 @@ class PrecisionJobsTests(unittest.TestCase):
                 self.budget=self.new_question_limit
                 return {**super().search_page(*args,**kwargs),'unread':False}
         bank=CachedBank();bank.snapshot=Mock(wraps=bank.snapshot)
-        routes=[{'id':'official-'+str(index),'objective_id':'o1','kind':'关键词','name':'动量定理','keyword':'动量定理',
-            'official_name':'动量定理','official_url':'https://zujuan.xkw.com/gzwl/zsd42421/'} for index in range(3)]
+        routes=[{'id':'official-'+str(index),'objective_id':'o1','kind':'知识点','name':'动量定理',
+            'url':'https://zujuan.xkw.com/gzwl/zsd42421/'} for index in range(3)]
         manager=self.manager(bank=bank)
-        with patch('awe.course_precision_jobs.plan_routes',return_value=routes):job=manager.create(REQUEST,False)
+        with patch('awe.course_precision_jobs.mapping_routes',return_value=routes):job=manager.create(REQUEST,False)
         self.assertEqual(job['status'],'completed',job)
         self.assertEqual(len(bank.pages),1);bank.snapshot.assert_called_once()
         self.assertGreater(bank.budget,4)
@@ -318,7 +418,7 @@ class PrecisionJobsTests(unittest.TestCase):
                     self.next_id+=1;key=str(self.next_id)
                     questions.append({**QUESTION,'id':key,'url':f'https://zujuan.xkw.com/13q{key}.html',
                         'body_html':f'<p>离线不同题目{key}</p>','text':'适配' if number>1 else '超范围','knowledge':route['objective_id']})
-                return {'questions':questions,'next_url':'https://zujuan.xkw.com/gzwl/zsd42421/d2p2/'}
+                return {'questions':questions,'next_url':route['url'].rstrip('/')+'/d2p2/'}
         def assess(blueprint,questions,*args):
             return [{**FIT,'id':q['id'],'objective_id':q['knowledge'],'method_ids':['m'+q['knowledge'][1:]],'duplicate_key':'独立思路'+q['id']}
                 if q['text']=='适配' else {'id':q['id'],'eligible':False,'reason':'离线材料明确超出教学范围'} for q in questions]
@@ -378,7 +478,7 @@ class PrecisionJobsTests(unittest.TestCase):
         class LaterBank(PrecisionBank):
             def search_page(self,route,difficulty,number=1,url=None):
                 self.pages.append((route['objective_id'],number));key='12' if number==1 else '13'
-                return {'questions':[{**QUESTION,'id':key,'url':f'https://zujuan.xkw.com/13q{key}.html','body_html':f'<p>离线测试题文{key}</p>'}],'next_url':None}
+                return {'questions':[{**QUESTION,'id':key,'url':f'https://zujuan.xkw.com/13q{key}.html','body_html':f'<p>离线测试题文{key}</p>'}],'next_url':route['url'].rstrip('/')+'/d2p2/' if number==1 else None}
         model=PrecisionModel();original=model.assess_questions
         def assess(plan,qs,*args):
             values=original(plan,qs,*args)

@@ -22,6 +22,89 @@ from test_course_precision_jobs import PrecisionModel,PrecisionBank
 
 
 class GuidedBrowserTests(unittest.TestCase):
+    def test_review_concurrency_settings_save_reload_and_discard(self):
+        settings={'base_url':'https://example.invalid','model':'offline','has_key':True,'review_workers':2}
+        bodies=[]
+        def route_settings(route):
+            if route.request.method=='POST':
+                body=route.request.post_data_json;bodies.append(body);settings['review_workers']=body['review_workers']
+            route.fulfill(json=settings)
+        page=self.page;page.route('**/api/course/settings',route_settings)
+        page.route('**/api/course/probe',lambda route:route.fulfill(json={'ok':True,'models':['offline'],'model':'offline'}))
+        page.goto(self.url+'/');page.locator('#prepare-model').click()
+        expect(page.get_by_label('核验并发',exact=True)).to_have_value('2')
+        page.get_by_label('核验并发',exact=True).select_option('3');page.locator('#close-model').click()
+        page.locator('#prepare-model').click();expect(page.get_by_label('核验并发',exact=True)).to_have_value('2')
+        page.get_by_label('核验并发',exact=True).select_option('4')
+        page.get_by_role('button',name='保存并测试',exact=True).click()
+        expect(page.locator('#model-panel')).not_to_be_visible()
+        self.assertEqual(bodies[0]['review_workers'],4)
+        page.reload();page.locator('#prepare-model').click()
+        expect(page.get_by_label('核验并发',exact=True)).to_have_value('4');self.assertEqual(self.errors,[])
+
+    def test_continue_is_disabled_when_real_pages_are_exhausted(self):
+        self.bank.search_page=Mock(return_value={'questions':[],'next_url':None,'route_exhausted':True})
+        job=self.manager.create({'workflow':'guided','url':REQUEST['url'],'submission_id':'f'*32},False)
+        job=configure(self.manager,job['id'],{'scope_topics':['动量定理'],'count':1,'time_limit':False},
+            job['settings_revision'],False,review_plan=False)
+        self.assertEqual(job['status'],'needs_search_decision',job)
+        before=self.bank.search_page.call_count
+        self.page.goto(self.url+'/')
+        expect(self.page.get_by_role('button',name='继续找题',exact=True)).to_be_disabled()
+        expect(self.page.locator('.search-choice')).to_contain_text('没有可继续读取的分页')
+        expect(self.page.locator('.search-choice')).not_to_contain_text('已达到本次240道候选上限')
+        self.assertEqual(self.bank.search_page.call_count,before)
+        self.assertEqual(self.errors,[])
+
+    def test_node_mapping_evidence_shows_official_id_path_and_gap(self):
+        from awe.course_web import public_job
+        job=self.manager.create(REQUEST,False)
+        snapshot=public_job(job)
+        snapshot.update(status='needs_catalog_mapping',stage='映射官方分类节点',message='当前官方目录中有目标未匹配',
+            retrieval_report={'mapping_mode':'official_nodes_only','routes':[{'objective_id':'o1','kind':'知识点',
+                'name':'动量定理','official_id':'42421','path':['力学'],'url':'https://zujuan.xkw.com/gzwl/zsd42421/',
+                'mapping_reason':'课堂目标对应官网动量定理节点'}],
+                'mapping_gaps':[{'title':'另一目标','reason':'当前读取的目录没有合适节点'}]})
+        page=self.page;page.route('**/api/course/jobs',lambda route:route.fulfill(json=[snapshot]))
+        page.goto(self.url+'/')
+        page.get_by_text('课程分析与处理记录',exact=True).click()
+        page.get_by_text('检索入口与补搜说明',exact=True).click()
+        expect(page.locator('#jobs .status-badge')).to_contain_text('官方分类尚未匹配')
+        expect(page.locator('#job-details-section')).to_contain_text('官网编号 42421')
+        expect(page.locator('#job-details-section')).to_contain_text('力学 › 动量定理')
+        link=page.get_by_role('link',name='动量定理',exact=True)
+        expect(link).to_have_attribute('href','https://zujuan.xkw.com/gzwl/zsd42421/')
+        expect(page.locator('#job-details-section')).to_contain_text('尚未映射：另一目标')
+        self.assertEqual(self.errors,[])
+
+    def test_automatic_settings_persist_and_partial_delivery_remains_incomplete(self):
+        from awe.course_web import public_job
+        job=self.manager.create({'workflow':'guided','url':REQUEST['url'],'submission_id':'d'*32},False)
+        page=self.page;page.goto(self.url+'/')
+        page.locator('summary.exam-options,details.exam-options > summary').click()
+        automatic=page.get_by_label('自动补题和恢复临时故障',exact=True)
+        expect(automatic).to_be_checked()
+        expect(page.locator('details.exam-options')).to_contain_text('累计运行45分钟')
+        automatic.uncheck();page.reload()
+        expect(page.get_by_label('自动补题和恢复临时故障',exact=True)).not_to_be_checked()
+        page.get_by_label('题数',exact=True).fill('1')
+        page.get_by_role('button',name='确认要求，开始组卷',exact=True).click()
+        expect(page.get_by_role('link',name='学生卷 Word',exact=True)).to_be_visible(timeout=15000)
+        self.assertFalse(self.manager.store.get(job['id'])['execution_policy']['enabled'])
+        snapshot=public_job(self.manager.store.get(job['id']))
+        snapshot.update(status='official_export_failed',stage='官网组卷与下载',message='教师版缺少解析',downloads={},
+            delivery_progress={'audit_passed':True,'selected_count':1,'student':True,'teacher':False,'complete':False})
+        page.route('**/api/course/jobs',lambda route:route.fulfill(json=[snapshot]))
+        page.reload()
+        panel=page.locator('.delivery-progress')
+        expect(panel).to_contain_text('整卷核验通过 1题')
+        expect(panel).to_contain_text('学生卷已保存');expect(panel).to_contain_text('教师版待下载')
+        expect(page.locator('.job-status .status-badge')).to_contain_text('官网下载未完成')
+        expect(page.get_by_role('link',name='学生卷 Word',exact=True)).to_have_count(0)
+        page.set_viewport_size({'width':390,'height':844})
+        self.assertLessEqual(page.evaluate('document.documentElement.scrollWidth'),390)
+        self.assertEqual(self.errors,[])
+
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.root=Path(self.temp.name)
         self.model=PrecisionModel();self.model.analyze=Mock(return_value={
@@ -586,6 +669,7 @@ class GuidedBrowserTests(unittest.TestCase):
         second=copy.deepcopy(preview['blueprint']['objectives'][0]);second.update(id='o2',title='第二个已教考点')
         preview['blueprint']['objectives'].append(second)
         first=preview['precision_report']['question_checks'][0]
+        first.update(taught_solution_path=[{'step':'离线课堂论证：用已教方法核对本题'}],solved_answer='A')
         preview['precision_report']['question_checks'].append({**first,'id':'13','reason':'离线第二题选用理由',
             'official_solution_path':[{'step':'离线完整官方路径：按已教动量定理确定唯一作答'}]})
         page.route('**/api/course/jobs',lambda route:route.fulfill(json=[preview]))
@@ -620,6 +704,8 @@ class GuidedBrowserTests(unittest.TestCase):
         questions=sections.nth(3).locator(':scope > .evidence-body > .evidence-item')
         expect(questions).to_have_count(2)
         questions.nth(0).locator(':scope > summary').click()
+        expect(questions.nth(0)).to_contain_text('课堂方法适配论证（程序分析）')
+        expect(questions.nth(0)).to_contain_text('核对官方答案：A')
         questions.nth(1).locator(':scope > summary').click()
         expect(questions.nth(0)).to_have_js_property('open',False)
         expect(questions.nth(1)).to_have_js_property('open',True)
@@ -661,7 +747,7 @@ class GuidedBrowserTests(unittest.TestCase):
         self.assertEqual(self.extractor.call_count,1);self.assertEqual(self.errors,[])
 
     def test_shortage_choice_pause_reload_and_one_more_round(self):
-        self.bank.search_page=Mock(return_value={'questions':[],'next_url':None})
+        self.bank.search_page=Mock(return_value={'questions':[],'next_url':'https://zujuan.xkw.com/gzwl/zsd42421/d2p2/'})
         job=self.manager.create({'workflow':'guided','url':REQUEST['url'],'submission_id':'b'*32},False)
         job=configure(self.manager,job['id'],{'scope_topics':['动量定理'],'count':1,'question_types':['单选题'],
             'time_limit':False},job['settings_revision'],False)

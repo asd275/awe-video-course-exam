@@ -23,6 +23,7 @@ build/
 *.sqlite
 *.sqlite3
 .buildlogs/
+.route-guard/
 private/
 browser/
 cookies/

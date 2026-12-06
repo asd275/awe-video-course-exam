@@ -99,7 +99,12 @@ class PrecisionBrowserTests(unittest.TestCase):
             try:
                 bank=QuestionBank(browser.new_context())
                 cases=[
+                    ('<section class="answer-box"><span class="txt">抱歉~您未登录，不能查看试题答案和解析</span></section>','needs_login'),
+                    ('<section class="answer-box">请先登录后查看答案</section>','needs_login'),
+                    ('<section class="answer-box">加载中</section><label>手机验证码:</label><input placeholder="请输入验证码">','needs_login'),
+                    ('<section class="answer-box">加载中</section><div hidden><label>手机验证码:</label><input placeholder="请输入验证码"></div>','needs_network'),
                     ('<header>开通会员查看</header><section class="answer-box">加载中</section>','needs_network'),
+                    ('<header>登录 / 注册</header><section class="answer-box">加载中</section>','needs_network'),
                     ('<section class="answer-box">开通会员后查看完整答案</section>','needs_permission'),
                     ('<section class="answer-box">请完成安全验证</section>','needs_login'),
                     ('<section class="answer-box">加载中</section>','needs_network'),

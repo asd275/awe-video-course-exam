@@ -103,10 +103,12 @@ function renderCompletedEvidence(parent,job,group){
       for(const [id,items] of groups){
         const title=plan?.objectives?.find(x=>x.id===id)?.title||'检索入口';
         const item=evidenceSection(body,title,items.length+'条入口',group+'-routes','evidence-item');
-        const list=element('ul',undefined,'evidence-routes');for(const route of items){const row=element('li');row.append(element('span',route.kind,'evidence-route-kind'),element('span',route.name));list.append(row)}item.body.append(list);
+        evidenceText(item.body,'官方目录对应关系',items.find(route=>route.mapping_reason)?.mapping_reason);
+        const list=element('ul',undefined,'evidence-routes');for(const route of items){const row=element('li');row.append(element('span',route.kind,'evidence-route-kind'),officialNodeEvidence(route));list.append(row)}item.body.append(list);
       }
     }
     for(const warning of warnings)evidenceText(body,'检索说明',warning);
+    if(retrieval?.official_guidance?.length){const links=details('官方使用依据');for(const source of retrieval.official_guidance){const line=element('p',undefined,'small'),link=element('a',source.title);link.href=source.url;link.target='_blank';link.rel='noopener noreferrer';line.append(link);links.append(line)}body.append(links)}
   }
   if(report){
     const fits=report.question_checks||[],audit=report.paper_audit||{};
@@ -118,6 +120,7 @@ function renderCompletedEvidence(parent,job,group){
       evidenceText(item.body,'选用理由',fit.reason);
       evidenceText(item.body,'官方解析依据',fit.answer_evidence);
       if(fit.official_solution_path?.length)evidenceText(item.body,'采用的完整官方解法',fit.official_solution_path.map((step,index)=>(index+1)+'. '+step.step).join('\n'));
+      if(fit.taught_solution_path?.length)evidenceText(item.body,'课堂方法适配论证（程序分析）',fit.taught_solution_path.map((step,index)=>(index+1)+'. '+step.step).join('\n')+'\n核对官方答案：'+fit.solved_answer);
       const goal=plan?.objectives?.find(x=>x.id===fit.objective_id);evidenceText(item.body,'主要考点',goal?.title);
     });
   }

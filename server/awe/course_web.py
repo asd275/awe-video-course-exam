@@ -31,6 +31,8 @@ def public_job(job, root=None):
         if output_root in path.parents and path.is_file():
             downloads[key] = '/files/'+quote(path.relative_to(output_root).as_posix())
     value['downloads'] = downloads
+    from .course_delivery import delivery_progress
+    value['delivery_progress']=delivery_progress(job,root,downloads)
     if job['status']=='needs_settings' and root:
         from .course_scope import scope_evidence
         value['scope_evidence']=scope_evidence(job,root)
@@ -166,6 +168,9 @@ def handle_post(handler, path, body):
             result={'ok':True,'state':state,'message':messages[state]}
         elif path == '/api/course/jobs':
             result = publish(manager().create(body))
+        elif path == '/api/course/inspect-pagination':
+            from .course_pagination import inspect_task_pagination
+            result=inspect_task_pagination(manager(),str(body.get('id','')))
         elif path == '/api/course/resume':
             result = publish(manager().resume(str(body.get('id', ''))))
         elif path == '/api/course/stop':
@@ -174,7 +179,7 @@ def handle_post(handler, path, body):
             result = publish(manager().approve_blueprint(str(body.get('id','')),body.get('changes'),str(body.get('revision',''))))
         elif path == '/api/course/configure':
             from .course_workflow import configure
-            result=publish(configure(manager(),str(body.get('id','')),body.get('settings'),body.get('revision'),review_plan=body.get('review_plan',True)))
+            result=publish(configure(manager(),str(body.get('id','')),body.get('settings'),body.get('revision'),review_plan=body.get('review_plan',True),execution=body.get('execution')))
         elif path == '/api/course/edit-settings':
             from .course_workflow import reopen_settings
             result=publish(reopen_settings(manager(),str(body.get('id',''))))

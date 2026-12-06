@@ -18,7 +18,12 @@ from .course_core import NeedAction,atomic_json,process_alive,acquire_lease
 ORIGIN='https://zujuan.xkw.com'
 BANKS={'gzyw':'10','gzsx':'11','gzyy':'12','gzwl':'13','gzhx':'14','gzsw':'15','gzzz':'16','gzls':'17','gzdl':'18',
        'czyw':'1','czsx':'2','czyy':'3','czwl':'4','czhx':'5','czsw':'6','czzz':'7','czls':'8','czdl':'9'}
-ANSWER_READER_VERSION=2
+ANSWER_READER_VERSION=3
+SMS_CODE_SELECTOR='input[placeholder*="验证码"]:visible,input[autocomplete="one-time-code"]:visible'
+
+
+def sms_verification_required(text,count):
+    return isinstance(text,str) and bool(re.search(r'(?:手机|短信)验证码',text)) and isinstance(count,int) and count>0
 
 def rewrite_media(fragment,download):
     from bs4 import BeautifulSoup
@@ -164,9 +169,26 @@ def close_login():
 def logged_in(page):
     return 'sso.' not in page.url and '/login' not in page.url
 
+def login_refusal(text):
+    """官网明确拒绝查看解析；普通页面上的登录入口不构成失效证据。"""
+    return bool(re.search(r'(?:您|你)?(?:尚)?未登录[，,：:]?(?:不能|无法)查看(?:试题)?(?:答案|解析)|请先登录(?:后|再)?查看(?:试题)?(?:答案|解析)|登录后(?:才能|方可|可)查看(?:试题)?(?:答案|解析)',re.sub(r'\s+','',text)))
+
 def check_page(page):
-    if not logged_in(page):raise NeedAction('needs_login','请点击登录组卷网，在本工具专用浏览器中完成登录并关闭窗口，再继续')
+    if not logged_in(page):
+        error=NeedAction('needs_login','官网当前会话未登录，请在保留的题库任务页完成登录，保持页面打开后继续原任务；无需重新连接助手')
+        error.login_required=True
+        raise error
     text=page.locator('body').inner_text()
+    if re.search(r'(?:手机|短信)验证码',text) and sms_verification_required(text,page.locator(SMS_CODE_SELECTOR).count()):
+        error=NeedAction('needs_login','官网要求手机短信验证，请在保留的Chrome题库任务页完成验证，保持该页打开后继续原任务；课程、题量和检索进度已保留')
+        error.login_required=True
+        raise error
+    # A public detail page can be logged out without redirecting to SSO.
+    # Match the explicit official refusal, not a generic login button in its header.
+    if login_refusal(text):
+        error=NeedAction('needs_login','官网明确提示未登录，当前不能查看试题答案和解析。请在保留的题库任务页登录，保持该页打开后继续原任务；助手连接和账号登录是两种状态')
+        error.login_required=True
+        raise error
     if any(s in text for s in ['请完成安全验证','拖动滑块','访问过于频繁','请进行验证','请完成验证','人机验证','安全校验未完成','点击完成验证']):
         raise NeedAction('needs_login','题库要求安全验证，请打开专用登录窗口手动完成后继续')
     # 验证弹层可能位于内嵌页面，正文看不到文字；仅检查当前可见的验证控件。
@@ -182,6 +204,11 @@ def check_browser_access(context,page):
     if isinstance(context,(ChromeContext,DOMContext)):context.active_page=page
     try:check_page(page)
     except NeedAction as error:
+        if getattr(error,'login_required',False) and isinstance(context,DOMContext):
+            context.preserve_pages(page)
+            try:page.bring_to_front()
+            except (NeedAction,TimeoutError):pass
+            raise
         if error.status=='needs_login' and isinstance(context,(ChromeContext,DOMContext)):context.handoff(page)
         raise
 
@@ -202,6 +229,10 @@ def show_answers(page):
 
 def check_image_text(text,require_answer=False):
     compact=re.sub(r'\s+','',text)
+    if re.search(r'访问(?:过于|太)?频繁|请求(?:过于|太)?频繁|操作(?:过于|太)?频繁|访问次数过多|请求次数过多|请(?:您)?稍后再试|系统繁忙',compact):
+        error=NeedAction('needs_network','官网原图返回访问频繁或暂时不可用提示，尚未取得有效原题；已暂停取题并保留进度，不会把这些提示图片算作不适配题目')
+        error.source_blocked=True
+        raise error
     if any(word in compact for word in ('访问异常','安全校验','触发安全','访问受限','无权查看','暂无权限','请先登录','登录后查看')):
         raise NeedAction('needs_login','官网返回的是安全验证提示图片，尚未取得有效答案；已阻止导出，请在官网完成验证后继续')
     if require_answer:
@@ -252,6 +283,7 @@ class QuestionBank:
         self.retrieval_route={};self.include_unscoped=False
         self.min_visit_interval=0;self.last_visit=None
         self.picture_responses={};self.picture_bytes=0
+        self.source_directory=None;self.detail_image_paths={}
         self.ocr_engine=None;self.ocr_cache={};self.ocr_layouts={}
         def response_state(response):
             path=urlsplit(response.url).path
@@ -351,7 +383,10 @@ class QuestionBank:
     def check_answer_image(self,path):
         """文字读不到纯公式答案时，只核实原图答区存在，不声称识别出了公式。"""
         path=Path(path);content=self.read_image(path)
-        check_image_text(content)
+        try:check_image_text(content)
+        except NeedAction as error:
+            if getattr(error,'source_blocked',False):error.source_sha256=hashlib.sha256(path.read_bytes()).hexdigest()
+            raise
         try:
             check_image_text(content,require_answer=True)
             return {'answer_ocr_complete':True,'source_answer_region_present':True}
@@ -382,6 +417,11 @@ class QuestionBank:
 
     def picture_data(self,url):
         """仅重试图片传输故障；登录验证和坏图片保持独立处理。"""
+        saved=self.detail_image_paths.get(url)
+        if saved:
+            data=Path(saved['path']).read_bytes()
+            if hashlib.sha256(data).hexdigest()!=saved['sha256']:raise ValueError('详情原图缓存内容发生变化，已阻止核验')
+            return data
         from playwright.sync_api import Error as BrowserError
         if self.context is None:
             raise NeedAction('needs_network','本地原图缓存缺失，需要补取图片后继续')
@@ -474,7 +514,7 @@ class QuestionBank:
                 for index,question in enumerate(pending,1):
                     self.progress(f'正在读取官方题目详情解析：{index}/{len(pending)}')
                     if dom_only:
-                        detail=self.context.new_page(role='question-detail-'+question['id'])
+                        detail=self.detail_page(question['id'],index-1)
                         detail.on('response',self.response_state)
                     self.visit(detail,question['url']);self.check_resources()
                     if urlsplit(detail.url).path!=urlsplit(question['url']).path:self.answer_unavailable(detail)
@@ -483,10 +523,11 @@ class QuestionBank:
                     # 只取当前原题答案区；推荐题的 .answer 不能混入。
                     fragment=detail.locator('.answer-box .exam-item__opt').first.inner_html()
                     question['answer_html']='<div class="answer">'+fragment+'</div>'
+                    if dom_only and self.source_directory is not None:self.cache_detail_images(question)
             except NeedAction as error:
                 from .course_chrome import ChromeContext
                 from .course_dom import DOMContext
-                if detail and error.status in ('needs_login','needs_manual_verification') and isinstance(self.context,(ChromeContext,DOMContext)):self.context.handoff(detail)
+                if detail and error.status in ('needs_login','needs_manual_verification') and isinstance(self.context,(ChromeContext,DOMContext)) and not getattr(error,'login_required',False):self.context.handoff(detail)
                 raise
             finally:
                 from .course_chrome import ChromeContext
@@ -495,6 +536,34 @@ class QuestionBank:
                     if isinstance(self.context,ChromeContext):self.context.release_page(detail)
                     else:detail.close()
         return html,questions
+
+    def detail_page(self,identity,index):
+        """Two reusable detail tabs; navigation stays on the coordinator thread."""
+        role='question-detail-'+identity if self.source_directory is None else 'question-detail-slot-'+str(index%2)
+        return self.context.new_page(role=role)
+
+    def cache_detail_images(self,question):
+        """Save original bytes before a slot is navigated to another question."""
+        from bs4 import BeautifulSoup
+        from PIL import Image
+        directory=Path(self.source_directory)/'detail-images';directory.mkdir(parents=True,exist_ok=True)
+        for image in BeautifulSoup(question['answer_html'],'html.parser').find_all('img'):
+            url=urljoin(question['url'],image.get('src',''))
+            parsed=urlsplit(url)
+            if parsed.scheme!='https' or parsed.hostname!='imzujuan.xkw.com' or not parsed.path.startswith('/getAnswerAndParse/'):
+                raise NeedAction('needs_network','详情解析图片地址尚未识别，已保留当前详情页')
+            if url in self.detail_image_paths:continue
+            data=self.picture_responses.get(url) or self.picture_data(url)
+            if not data or len(data)>12*1024*1024:raise NeedAction('needs_network','详情原图大小无效，已保留当前详情页')
+            try:
+                with Image.open(io.BytesIO(data)) as source:
+                    if source.width<2 or source.height<2 or source.width*source.height>40000000:raise ValueError('无效原图尺寸')
+                    source.verify()
+            except (OSError,ValueError,Image.DecompressionBombError):
+                raise NeedAction('needs_network','详情解析尚未取得有效原图，已保留当前详情页') from None
+            digest=hashlib.sha256(data).hexdigest();path=directory/(digest+'.image')
+            temporary=path.with_suffix('.part');temporary.write_bytes(data);temporary.replace(path)
+            self.detail_image_paths[url]={'path':str(path),'sha256':digest}
 
     def release_search_details(self):
         """候选及原图保存完成后再释放详情页，验证中断时可复用已读页面。"""
@@ -525,6 +594,30 @@ class QuestionBank:
             nav.locator(f'.tab-box[data-tab="{phase}"]').get_by_text(subject,exact=True).click()
             page.wait_for_function('(expected)=>document.querySelector(".subject-menu__title")?.textContent.replace(/\\s+/g,"").includes(expected)',arg=expected,timeout=15000)
 
+    def guidance(self):
+        from .course_guidance import OFFICIAL_GUIDANCE,GUIDANCE_VERSION,parse_official_article,valid_guidance_cache
+        cache=config.HOME/'private'/'official-guidance.json'
+        try:
+            saved=json.loads(cache.read_text('utf-8'))
+            if valid_guidance_cache(saved,time.time()):return saved
+        except (OSError,ValueError,KeyError,TypeError):pass
+        documents=[]
+        for item in OFFICIAL_GUIDANCE:
+            if item['id'] not in ('knowledge','blueprint','intent'):continue
+            self.progress('读取官方选题帮助：'+item['title'])
+            self.visit(self.page,item['url'])
+            self.page.locator('body').wait_for(timeout=15000)
+            if urlsplit(self.page.url).path!=urlsplit(item['url']).path:
+                raise NeedAction('needs_network','官方帮助尚未进入指定正文，未用跳转页代替操作依据')
+            try:body=parse_official_article(self.page.content(),item['title'])
+            except ValueError:
+                self.check_access(self.page)
+                raise NeedAction('needs_network','官方帮助正文尚未加载，已保留进度；未把HTTP成功或校验页当成正文') from None
+            documents.append({'id':item['id'],'title':item['title'],'url':item['url'],'text':body,
+                'sha256':hashlib.sha256(body.encode('utf-8')).hexdigest()})
+        result={'version':GUIDANCE_VERSION,'retrieved_at':time.time(),'documents':documents}
+        atomic_json(cache,result);return result
+
     def catalog(self,analysis):
         from .course_search import parse_catalog,CATALOG_VERSION
         self.open_subject(analysis)
@@ -536,14 +629,14 @@ class QuestionBank:
                 self.page.locator('.tree-box [data-href],.tree-box a[href*="/zsd"],.tree-box a[href*="/zj"],.tree-box a[href*="/jtff"]').first.wait_for(state='attached',timeout=15000)
                 items=parse_catalog(self.page.content(),analysis['prefix'])
                 if not items:raise ValueError('同学科目录为空')
-                for item in items:found[item['url'].rstrip('/')]=item
+                for item in items:found[item['url'].rstrip('/')]=dict(item,source_url=ORIGIN+entry)
             except NeedAction:raise
             except Exception:
                 self.check_access(self.page);self.check_resources()
                 if label=='知识点':
                     raise NeedAction('needs_network','官网知识树未加载完成，未将页面题目标签缓存成目录；已有课程和核验记录已保留，请稍后继续') from None
                 warnings.append(label+'目录未完整加载，本轮使用已加载的官方知识点目录')
-        return {'version':CATALOG_VERSION,'entries':list(found.values()),'warnings':warnings}
+        return {'version':CATALOG_VERSION,'retrieved_at':time.time(),'entries':list(found.values()),'warnings':warnings}
 
     def wait_search_results(self,timeout=12000,attempts=3):
         """同页等待异步题目；空结果、验证和真正的加载失败保持独立。"""
@@ -567,7 +660,7 @@ class QuestionBank:
         raise NeedAction('needs_network','题库页面经同页等待后仍未完整加载，已保留页面和检索进度；未把加载失败当作无题')
 
     def search_page(self,route,difficulty,number=1,url=None):
-        from .course_search import keyword_url,catalog_identity,next_catalog_page,difficulty_catalog_url,keyword_page_identity,keyword_pagination
+        from .course_search import keyword_url,catalog_identity,catalog_pagination,difficulty_catalog_url,keyword_page_identity,keyword_pagination
         target=(url or keyword_url(route['keyword'],difficulty,number)) if route['kind']=='关键词' else (url or route['url'])
         if route['kind']=='关键词' and keyword_page_identity(target)!=keyword_page_identity(keyword_url(route['keyword'],difficulty,number)):
             raise ValueError('关键词分页入口改变了原关键词、难度或页码')
@@ -601,10 +694,12 @@ class QuestionBank:
             self.search_pages[cache_key]=result
             return result
         html,parsed=self.read_questions(difficulty,BANKS[self.precision_prefix])
-        pagination=keyword_pagination(html,target) if route['kind']=='关键词' else None
-        result={'questions':parsed,'next_url':next_catalog_page(html,target) if pagination is None else pagination['next_url'],
-            'route_exhausted':bool(pagination and pagination['known'] and not pagination['next_url'] and not self.read_report.get('deferred')),
-            'unread':bool(self.read_report.get('deferred')),'selection':dict(self.read_report),'page_url':target}
+        source=self.page.url
+        pagination=keyword_pagination(html,source) if route['kind']=='关键词' else catalog_pagination(html,source)
+        result={'questions':parsed,'next_url':pagination['next_url'],
+            'route_exhausted':bool(pagination['known'] and not pagination['next_url'] and not self.read_report.get('deferred')),
+            'pagination_known':pagination['known'],'pagination_version':pagination.get('version'),
+            'unread':bool(self.read_report.get('deferred')),'selection':dict(self.read_report),'page_url':source}
         if len(self.search_pages)>=32:self.search_pages.pop(next(iter(self.search_pages)))
         self.search_pages[cache_key]=result
         return result

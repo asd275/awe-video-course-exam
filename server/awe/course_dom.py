@@ -140,7 +140,7 @@ class DOMContext:
             if isinstance(roles,dict):
                 for role,identity in roles.items():
                     import re
-                    if (role in ('question-list','question-detail','official-paper') or re.fullmatch(r'question-detail-\d{1,20}',role)) and isinstance(identity,int) and not isinstance(identity,bool) and identity in available:
+                    if (role in ('question-list','question-detail','official-paper','question-detail-slot-0','question-detail-slot-1') or re.fullmatch(r'question-detail-\d{1,20}',role)) and isinstance(identity,int) and not isinstance(identity,bool) and identity in available:
                         restored=self.register(identity);self.roles[role]=restored
                         if available[identity].get('url')!='about:blank':self.recovered_pages.add(restored)
             if not self.roles and tab.get('url') and tab['url']!='about:blank':

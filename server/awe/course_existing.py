@@ -10,7 +10,7 @@ from .course_resume import StageMemo, fingerprint, usable_question
 
 
 def existing_plan(job, root, excluded_ids=()):
-    from .course_precision_jobs import question_key
+    from .course_precision_jobs import question_key,fit_key
     blueprint=job.get('blueprint') or {}
     source_key=fingerprint({'base':job.get('precision_base_key'),'blueprint':blueprint})
     memo=StageMemo(root/'precision'/'stages',source_key)
@@ -26,7 +26,7 @@ def existing_plan(job, root, excluded_ids=()):
         candidate=candidates.get(key);checked=verified.get(key,{})
         question=checked.get('question')
         if not candidate or checked.get('invalid') or not question:continue
-        if checked.get('input')!=question_key(candidate) or record.get('input')!=question_key(question):continue
+        if checked.get('input')!=question_key(candidate) or record.get('input')!=fit_key(question):continue
         if not usable_question(candidate) or not usable_question(question):continue
         try:fit=validate_fit(record.get('fit'),question,blueprint)
         except ValueError:continue

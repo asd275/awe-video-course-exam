@@ -76,7 +76,7 @@ class CourseJobs:
                 material=json.loads((root/'课程素材.json').read_text('utf-8'))
                 plan=edit_blueprint(saved['plan'],value,evidence_sources(material,enhanced=job.get('material_context_version')==1),CourseRequest.from_dict(job['request']))
                 memo.save('目标清单.json',{'plan':plan,'approved':True})
-                self.store.update(identity,blueprint=plan,blueprint_key=fingerprint(plan))
+                self.store.update(identity,blueprint=plan,blueprint_key=fingerprint(plan),quota_locked=True)
             finally:lease.close()
             return self.resume(identity,background)
 
@@ -128,8 +128,11 @@ class CourseJobs:
             return self.store.update(identity,stop_requested=True)
 
     def check_stop(self,identity):
-        if self.store.get(identity).get('stop_requested'):
+        job=self.store.get(identity)
+        if job.get('stop_requested'):
             raise NeedAction('task_paused','已停止并保留进度。继续任务会复用已保存材料、候选题和核验结果。')
+        from .course_execution import check_budget
+        check_budget(self,identity,job)
 
     def close(self):
         self.verification_monitor.close()
@@ -139,6 +142,19 @@ class CourseJobs:
             self.leases.clear()
 
     def run(self, identity):
+        try:
+            while True:
+                self._run_once(identity)
+                from .course_execution import recover
+                if not recover(self,identity):break
+        finally:
+            with self.lock:
+                self.futures.pop(identity,None)
+                lease=self.leases.pop(identity,None)
+                if lease is not None:lease.close()
+                self.verification_monitor.start(identity)
+
+    def _run_once(self, identity):
         with self.execution:
             stage = '检查模型配置'
             execution_lease=None
@@ -201,6 +217,7 @@ class CourseJobs:
                     nonlocal bank
                     if online and not opened:
                         bank=(self.bank_factory or QuestionBank)(get_context(),progress)
+                        if isinstance(bank,QuestionBank):bank.source_directory=root
                         if self.bank_factory is None:
                             bank.allow_manual_verification=True;bank.min_visit_interval=6
                             from .course_dom import DOMContext
@@ -430,11 +447,16 @@ class CourseJobs:
             except NeedAction as error:
                 from .course_chrome import ChromeContext
                 from .course_dom import DOMContext
-                if error.status in ('task_paused','needs_network','needs_browser_connection') and isinstance(context,DOMContext):context.preserve_pages(context.active_page)
-                if error.status in ('needs_login','needs_manual_verification') and isinstance(context,(ChromeContext,DOMContext)) and not (error.status=='needs_manual_verification' and context.preserved):
+                if (error.status in ('task_paused','needs_network','needs_browser_connection') or getattr(error,'login_required',False)) and isinstance(context,DOMContext):context.preserve_pages(context.active_page)
+                if error.status in ('needs_login','needs_manual_verification') and not getattr(error,'login_required',False) and isinstance(context,(ChromeContext,DOMContext)) and not (error.status=='needs_manual_verification' and context.preserved):
                     try:context.handoff(context.active_page)
                     except NeedAction as handoff:error=handoff
-                self.store.update(identity, status=error.status, stage=stage, message=str(error), files={},stop_requested=False)
+                if self.store.get(identity).get('stop_requested'):
+                    error=NeedAction('task_paused','已停止并保留进度，可之后继续。')
+                retryable=(error.status=='needs_network' and not getattr(error,'source_blocked',False)
+                    and not getattr(error,'login_required',False)) or getattr(error,'retryable',False)
+                self.store.update(identity, status=error.status, stage=stage, message=str(error), files={},stop_requested=False,
+                    auto_retryable=bool(retryable))
                 if error.status=='needs_manual_verification':
                     from .course_chrome import preference
                     if preference()=='assistant' and (isinstance(context,DOMContext) or self.browser_factory is None):
@@ -455,11 +477,6 @@ class CourseJobs:
                 except Exception:pass
                 if execution_lease is not None:execution_lease.close()
                 if pipeline_lease is not None:pipeline_lease.close()
-                with self.lock:
-                    self.futures.pop(identity,None)
-                    lease=self.leases.pop(identity,None)
-                    if lease is not None:lease.close()
-                    self.verification_monitor.start(identity)
 
 
 _manager = None

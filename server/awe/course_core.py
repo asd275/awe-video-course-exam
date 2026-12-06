@@ -45,7 +45,8 @@ def acquire_lease(path):
     descriptor=os.open(str(path),os.O_CREAT|os.O_RDWR,0o600)
     handle=os.fdopen(descriptor,'r+b')
     try:
-        if path.stat().st_size==0:handle.write(b'0');handle.flush()
+        # Both Windows byte locks and flock can lock an empty file. Writing
+        # before locking races with another opener and can fail again on close.
         handle.seek(0)
         if os.name=='nt':
             import msvcrt

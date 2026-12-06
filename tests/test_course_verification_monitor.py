@@ -38,7 +38,7 @@ class VerificationMonitorTests(unittest.TestCase):
         self.resume.assert_called_once_with(self.identity);self.assertEqual(self.inspect.call_count,2)
     def test_verification_or_blank_or_login_never_auto_continues(self):
         values=[{**READY,'verification_signals':['请进行验证']},{**READY,'visible_verification':1},
-            {**READY,'normal_content':0},{**READY,'bank_page':False},{**READY,'readable':False}]
+            {**READY,'normal_content':0},{**READY,'bank_page':False},{**READY,'readable':False},{**READY,'login_required':True}]
         self.inspect.side_effect=lambda identity:values[min(self.inspect.call_count-1,len(values)-1)]
         self.monitor.start(self.identity);self.wait_for(lambda:self.inspect.call_count>=7)
         self.resume.assert_not_called()

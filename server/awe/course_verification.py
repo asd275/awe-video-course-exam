@@ -42,7 +42,7 @@ class VerificationMonitor:
                 try:value=inspect(identity)
                 except (NeedAction,TimeoutError,OSError,ValueError):previous=None;continue
                 confirmed=(value.get('checkpoint') and value.get('page_open') and value.get('readable') and value.get('normal_content',0)>0
-                    and not value.get('verification_signals') and value.get('visible_verification')==0 and value.get('bank_page',False))
+                    and not value.get('login_required') and not value.get('verification_signals') and value.get('visible_verification')==0 and value.get('bank_page',False))
                 current=value.get('revision') if confirmed else None
                 if not current or current!=previous:previous=current;continue
                 from .course_access import SiteAccess

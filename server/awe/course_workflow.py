@@ -105,8 +105,10 @@ def cancel_settings(manager,identity,revision):
         return manager.store.update(identity,**previous,settings_return=None)
 
 
-def configure(manager, identity, value, revision, background=True,review_plan=True):
+def configure(manager, identity, value, revision, background=True,review_plan=True,execution=None):
     if not isinstance(review_plan,bool):raise ValueError('详细方案选项须为布尔值')
+    from .course_execution import execution_policy
+    policy=execution_policy(execution)
     with editable(manager,identity) as job:
         if job['status']!='needs_settings' or not revision or revision!=job.get('settings_revision'):
             raise NeedAction('needs_settings','设置已在其他页面更新，请刷新后再保存')
@@ -121,7 +123,10 @@ def configure(manager, identity, value, revision, background=True,review_plan=Tr
             status='configured',settings_revision=None,blueprint=None,blueprint_key=None,precision_report=None,
             precision_progress=None,retrieval_report=None,estimated_minutes=None,files={},search_round_limit=1,search_rounds_completed=0,
             existing_generation=None,generated_count=None,generation_notice=None,settings_return=None,
-            search_round_baseline=None,last_round_result=None,round_history=[])
+            search_round_baseline=None,last_round_result=None,round_history=[],search_availability=None,accepted_primary_allocation=None,
+            quota_locked=False,execution_policy=policy,automatic_retry_count=0,execution_events=[],auto_retryable=False,
+            execution_baseline_seconds=job.get('processing_seconds',0))
+        if policy and policy['enabled']:manager.store.update(identity,search_round_limit=policy['max_rounds'])
     return manager.resume(identity,background)
 
 
@@ -158,11 +163,16 @@ SEARCH_CHOICES=('needs_search_decision','search_paused','insufficient_questions'
 def search_state(job):
     progress=job.get('precision_progress') or {}
     completed=job.get('search_rounds_completed') or progress.get('round') or 1
+    availability=job.get('search_availability') or {}
+    from .course_search import CATALOG_PAGINATION_VERSION
+    ended=availability.get('pagination_version')==CATALOG_PAGINATION_VERSION and availability.get('has_more') is False
+    capped=progress.get('candidates',0)>=240
+    reason='已达到本次240道候选上限，请调整范围或试卷要求。' if capped else availability.get('reason','') if ended else ''
     return {'round':completed,'candidates':progress.get('candidates',0),'reviewed':progress.get('reviewed',0),
         'eligible':progress.get('eligible',0),'deficits':progress.get('deficits',{}),
-        'can_continue':progress.get('candidates',0)<240,'last_round_result':job.get('last_round_result'),
+        'can_continue':not capped and not ended,'continue_block_reason':reason,'last_round_result':job.get('last_round_result'),
         'revision':fingerprint({'status':job['status'],'request':job.get('request'),
-            'blueprint_key':job.get('blueprint_key'),'round':completed,'progress':progress})}
+            'blueprint_key':job.get('blueprint_key'),'round':completed,'progress':progress,'availability':availability})}
 
 
 def search_summary(job):
@@ -176,7 +186,7 @@ def search_summary(job):
     report=job.get('retrieval_report') or {};last=job.get('last_round_result') or {}
     changed=report.get('strategy_version',0)>last.get('strategy_version',0)
     notice='检索路线已更新；以下是上一轮结果，继续找题将使用新的官方目录路线。' if changed and last else ''
-    return notice+found+reason+'已保留进度，你可以选择继续找题或暂不继续。'
+    return notice+found+reason+('已保留进度，你可以选择继续找题或暂不继续。' if state['can_continue'] else state['continue_block_reason'])
 
 
 def choose_search(manager,identity,action,revision,background=True,generation_revision=None):
@@ -197,7 +207,7 @@ def choose_search(manager,identity,action,revision,background=True,generation_re
             manager.store.update(identity,status='generation_authorized',existing_generation=plan,
                 generation_notice=plan['notice'],generated_count=None,message=plan['notice'])
         elif action=='continue':
-            if not state['can_continue']:raise ValueError('已达到本次240道候选上限，请调整范围或试卷要求后重新规划')
+            if not state['can_continue']:raise ValueError(state['continue_block_reason'])
             manager.store.update(identity,status='search_authorized',search_round_limit=state['round']+1,
                 search_rounds_completed=state['round'],existing_generation=None,message='已选择继续，将保留进度补找下一轮')
         else:raise ValueError('请选择用现有题目生成、继续找题或暂不继续')
